@@ -1,0 +1,6 @@
+build/
+debug.keystore
+local.properties
+*.apk
+*.apk.idsig
+.tmp_test/
