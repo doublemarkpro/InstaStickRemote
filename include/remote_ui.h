@@ -1,34 +1,45 @@
 #pragma once
 
 #include <M5Unified.h>
+#include "insta360_ble.h"
 
-enum class RemoteMode : uint8_t {
-    Video = 0,
-    Photo = 1,
-    Timer3s = 2
-};
+enum class RemotePage : uint8_t { Home, Modes, Menu, Image, EditImage, Camera, Power, ConfirmOff, Info };
 
 struct RemoteUIState {
-    RemoteMode mode = RemoteMode::Video;
-    bool bleConnected = false;
-    bool bleScanning = false;
-    String deviceName = "SCANNING";
-    int batteryPercent = 100;
-
-    bool isRecording = false;
-    uint32_t recSeconds = 0;
-    uint32_t photoCount = 0;
-    int countdownSeconds = 0;  // > 0 when 3s timer is counting down
-
-    String toastText = "";
-    bool flashActive = false;
+    RemotePage page = RemotePage::Home;
+    uint8_t cursor = 0;
+    ImageOption edit = ImageOption::Clarity;
+    int stickBattery = -1;
+    uint8_t countdown = 0;
+    bool selfTimer = false;
+    bool clockReady = false;
 };
+
+struct ImageChoice {
+    int16_t value;
+    const char* label;
+};
+
+struct ImageControl {
+    const char* label;
+    const ImageChoice* choices;
+    uint8_t count;
+};
+
+const ImageControl& imageControl(ImageOption option);
 
 class RemoteUI {
 public:
     void begin();
-    void draw(const RemoteUIState& state);
+    void draw(const RemoteUIState& state, const Insta360BLE& camera);
 
 private:
+    void drawHome(const RemoteUIState& state, const Insta360BLE& camera);
+    void drawList(const RemoteUIState& state, const Insta360BLE& camera);
+    void drawInfo(const RemoteUIState& state, const Insta360BLE& camera);
+    void text(const String& value, int x, int y, uint16_t color, int font = 2, bool centered = false);
+    void footer(const char* top, const char* bottom = "");
+    void row(uint8_t row, const char* label, const String& value, bool selected);
+
     M5Canvas canvas_{&M5.Display};
 };

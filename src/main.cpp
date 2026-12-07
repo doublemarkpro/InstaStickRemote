@@ -1,218 +1,320 @@
 #include <M5Unified.h>
-#include <cmath>
+#include <limits>
+#include <sys/time.h>
 #include "config.h"
 #include "insta360_ble.h"
 #include "remote_ui.h"
 
 namespace {
-Insta360BLE gBle;
-RemoteUI gUi;
-RemoteUIState gState;
+Insta360BLE camera;
+RemoteUI screen;
+RemoteUIState ui;
 
-uint32_t gLastActivityMs = 0;
-uint32_t gRecStartMs = 0;
-uint32_t gFlashEndMs = 0;
-uint32_t gToastEndMs = 0;
-uint32_t gCountdownTickMs = 0;
-uint32_t gLastUiDrawMs = 0;
-uint32_t gLastShakeMs = 0;
+uint32_t lastActivity = 0;
+uint32_t lastDraw = 0;
+uint32_t lastShake = 0;
+uint32_t countdownStart = 0;
+uint32_t aPressStart = 0;
+bool bHoldHandled = false;
+bool screenAwake = true;
+int32_t clockOffset = 0;
 
-bool gScreenAwake = true;
-
-// Button A single / double / long-press state machine
-uint8_t gClickCount = 0;
-uint32_t gLastReleaseMs = 0;
-bool gLongPressHandled = false;
+void openPage(RemotePage page, uint8_t cursor = 0) {
+    ui.page = page;
+    ui.cursor = cursor;
+}
 
 void wakeScreen() {
-    gLastActivityMs = millis();
-    if (!gScreenAwake) {
-        gScreenAwake = true;
+    lastActivity = millis();
+    if (!screenAwake) {
+        screenAwake = true;
         M5.Display.setBrightness(LCD_ACTIVE_BRIGHTNESS);
     }
 }
 
-void showToast(const String& text, uint32_t durationMs = 1600) {
-    gState.toastText = text;
-    gToastEndMs = millis() + durationMs;
+bool cameraIdle() {
+    return camera.ready() && camera.captureKnown() && !camera.capturing() && camera.work() == CameraWork::None;
 }
 
-void triggerFlash() {
-    gState.flashActive = true;
-    gFlashEndMs = millis() + 200;
+void startTimer() {
+    ui.countdown = TIMER_SHOT_SECONDS;
+    countdownStart = millis();
 }
 
-void enterSleep() {
-    showToast("SLEEPING...", 600);
-    gUi.draw(gState);
-    delay(350);
-
-    if (gState.isRecording) {
-        gBle.stopVideo();
-        gState.isRecording = false;
-        delay(120);
-    }
-
-    gBle.disconnect();
-    M5.Display.setBrightness(0);
-    M5.Power.powerOff();  // Press StickS3 power/main button to wake
-}
-
-void fireShutter() {
-    wakeScreen();
-    if (gState.countdownSeconds > 0) return;
-
-    if (!gBle.isConnected()) {
-        showToast("NO CAMERA!");
-        gBle.startScan();
+void updateCountdown() {
+    if (!ui.countdown) return;
+    if (!cameraIdle() || camera.mode() != CameraMode::Photo) {
+        ui.countdown = 0;
         return;
     }
-
-    if (gState.mode == RemoteMode::Video) {
-        if (!gState.isRecording) {
-            if (gBle.startVideo()) {
-                gState.isRecording = true;
-                gState.recSeconds = 0;
-                gRecStartMs = millis();
-                showToast("REC STARTED");
-            } else {
-                showToast("TX FAILED");
-            }
-        } else {
-            if (gBle.stopVideo()) {
-                gState.isRecording = false;
-                showToast("REC STOPPED");
-            } else {
-                showToast("TX FAILED");
-            }
-        }
-    } else if (gState.mode == RemoteMode::Photo) {
-        if (gBle.takePhoto()) {
-            gState.photoCount++;
-            triggerFlash();
-            showToast("CAPTURED!");
-        } else {
-            showToast("TX FAILED");
-        }
+    const uint32_t elapsed = (millis() - countdownStart) / 1000;
+    if (elapsed >= TIMER_SHOT_SECONDS) {
+        ui.countdown = 0;
+        camera.shutter();
     } else {
-        gState.countdownSeconds = TIMER_SHOT_SECONDS;
-        gCountdownTickMs = millis();
-        showToast("TIMER 3s");
+        ui.countdown = TIMER_SHOT_SECONDS - elapsed;
     }
 }
 
-void cycleMode() {
-    wakeScreen();
-    if (gState.isRecording || gState.countdownSeconds > 0) {
-        showToast("STOP FIRST");
-        return;
-    }
-    uint8_t next = (static_cast<uint8_t>(gState.mode) + 1) % 3;
-    gState.mode = static_cast<RemoteMode>(next);
-    const char* names[3] = {"MODE: VIDEO", "MODE: PHOTO", "MODE: 3s"};
-    showToast(names[next], 1000);
-}
-
-void checkImuShake() {
-    if (!ENABLE_SHAKE_TRIGGER) return;
-    if (gState.isRecording || gState.countdownSeconds > 0) return;
-    if (millis() - gLastShakeMs < SHAKE_COOLDOWN_MS) return;
-
-    float ax = 0, ay = 0, az = 0;
-    if (M5.Imu.getAccel(&ax, &ay, &az)) {
-        float mag = sqrtf(ax * ax + ay * ay + az * az);
-        if (mag >= SHAKE_G_THRESHOLD) {
-            gLastShakeMs = millis();
-            wakeScreen();
-            gState.mode = RemoteMode::Timer3s;
-            gState.countdownSeconds = TIMER_SHOT_SECONDS;
-            gCountdownTickMs = millis();
-            showToast("SHAKE -> 3s");
-        }
+void checkShake() {
+    if (!ENABLE_SHAKE_TRIGGER || !ui.selfTimer || ui.countdown || ui.page != RemotePage::Home ||
+        camera.mode() != CameraMode::Photo || !cameraIdle() || millis() - lastShake < SHAKE_COOLDOWN_MS) return;
+    float x, y, z;
+    if (M5.Imu.getAccel(&x, &y, &z) && x * x + y * y + z * z >= SHAKE_G_THRESHOLD * SHAKE_G_THRESHOLD) {
+        lastShake = millis();
+        wakeScreen();
+        startTimer();
     }
 }
 
-void handleButtons() {
-    // Front Blue Button (BtnA): single=shoot, double=mode, long=sleep
-    if (M5.BtnA.pressedFor(LONG_PRESS_SLEEP_MS) && !gLongPressHandled) {
-        gLongPressHandled = true;
-        gClickCount = 0;
-        enterSleep();
-        return;
-    }
-
-    if (M5.BtnA.wasReleased()) {
-        if (gLongPressHandled) {
-            gLongPressHandled = false;
-        } else {
-            wakeScreen();
-            gClickCount++;
-            gLastReleaseMs = millis();
-            if (gClickCount >= 2) {
-                gClickCount = 0;
-                cycleMode();
+void selectMenu() {
+    switch (ui.cursor) {
+        case 0:
+            if (camera.ready()) {
+                openPage(RemotePage::Image);
+                camera.getImageOptions();
             }
-        }
-    }
-
-    if (gClickCount == 1 && (millis() - gLastReleaseMs >= DOUBLE_CLICK_WINDOW_MS)) {
-        gClickCount = 0;
-        fireShutter();
-    }
-
-    // Side Button (BtnB): single=cycle mode, long=force re-scan
-    if (M5.BtnB.wasReleased()) {
-        wakeScreen();
-        cycleMode();
-    }
-    if (M5.BtnB.pressedFor(1200)) {
-        wakeScreen();
-        showToast("RESCAN BLE");
-        gBle.startScan();
+            break;
+        case 1:
+            ui.selfTimer = !ui.selfTimer;
+            break;
+        case 2:
+            if (camera.ready()) {
+                openPage(RemotePage::Camera);
+                camera.refreshInfo();
+            }
+            break;
+        case 3:
+            openPage(RemotePage::Power);
+            break;
+        case 4:
+            openPage(RemotePage::Info);
+            camera.refreshInfo();
+            break;
     }
 }
 
-void updateTimersAndPower() {
-    const uint32_t now = millis();
-
-    if (gState.flashActive && now >= gFlashEndMs) {
-        gState.flashActive = false;
+void selectPower() {
+    if (camera.ready() && ui.cursor == 0) {
+        openPage(RemotePage::ConfirmOff);
+    } else if (camera.ready() && ui.cursor == 1) {
+        camera.setToggle(CameraToggle::Wake, camera.toggle(CameraToggle::Wake) == 0);
+    } else {
+        const bool wake = !camera.ready() && ui.cursor == 0;
+        openPage(RemotePage::Home);
+        if (wake) camera.wakeCamera();
+        else camera.reconnect();
     }
+}
 
-    if (!gState.toastText.isEmpty() && now >= gToastEndMs) {
-        gState.toastText = "";
+void selectImage() {
+    if (camera.mode() != CameraMode::Video) return;
+    const auto option = static_cast<ImageOption>(ui.cursor);
+    const auto& control = imageControl(option);
+    if (!control.count) return;
+    ui.edit = option;
+    uint8_t selected = 0;
+    for (uint8_t i = 0; i < control.count; ++i) {
+        if (control.choices[i].value == camera.imageValue(option)) selected = i;
     }
+    openPage(RemotePage::EditImage, selected);
+}
 
-    if (gState.isRecording) {
-        gState.recSeconds = (now - gRecStartMs) / 1000;
-        gLastActivityMs = now;  // Keep awake while recording
-    }
-
-    if (gState.countdownSeconds > 0 && (now - gCountdownTickMs >= 1000)) {
-        gCountdownTickMs = now;
-        gState.countdownSeconds--;
-        if (gState.countdownSeconds == 0) {
-            if (gBle.takePhoto()) {
-                gState.photoCount++;
-                triggerFlash();
-                showToast("CAPTURED!");
+void buttonA() {
+    switch (ui.page) {
+        case RemotePage::Home:
+            if (ui.countdown) ui.countdown = 0;
+            else if (camera.link() == CameraLink::Offline || camera.link() == CameraLink::Scanning) camera.reconnect();
+            else if (camera.work() == CameraWork::None && camera.ready()) {
+                if (ui.selfTimer && camera.mode() == CameraMode::Photo && cameraIdle()) startTimer();
+                else camera.shutter();
+            }
+            break;
+        case RemotePage::Modes:
+            camera.selectMode(static_cast<CameraMode>(ui.cursor));
+            openPage(RemotePage::Home);
+            break;
+        case RemotePage::Menu:
+            selectMenu();
+            break;
+        case RemotePage::Image:
+            selectImage();
+            break;
+        case RemotePage::EditImage:
+            camera.setImageOption(ui.edit, imageControl(ui.edit).choices[ui.cursor].value);
+            openPage(RemotePage::Image, static_cast<uint8_t>(ui.edit));
+            break;
+        case RemotePage::Camera:
+            if (ui.cursor == 2) {
+                if (ui.clockReady) camera.syncTime(time(nullptr), clockOffset);
             } else {
-                showToast("TX FAILED");
+                const auto option = ui.cursor == 0 ? CameraToggle::Mute : CameraToggle::Grid;
+                camera.setToggle(option, camera.toggle(option) == 0);
             }
-        }
+            break;
+        case RemotePage::Power:
+            selectPower();
+            break;
+        case RemotePage::ConfirmOff:
+            if (ui.cursor == 0) openPage(RemotePage::Power);
+            else {
+                openPage(RemotePage::Home);
+                camera.powerOffCamera();
+            }
+            break;
+        case RemotePage::Info:
+            camera.refreshInfo();
+            break;
     }
+}
 
-    // Low-power screen auto-off (BLE remains active for instant response)
-    if (gScreenAwake && !gState.isRecording && gState.countdownSeconds == 0 &&
-        (now - gLastActivityMs >= SCREEN_OFF_TIMEOUT_MS)) {
-        gScreenAwake = false;
+void buttonB() {
+    uint8_t count = 0;
+    switch (ui.page) {
+        case RemotePage::Home:
+            if (cameraIdle() && !ui.countdown) {
+                const auto current = static_cast<uint8_t>(camera.mode());
+                openPage(RemotePage::Modes, current < CameraModeCount ? (current + 1) % CameraModeCount : 0);
+            }
+            return;
+        case RemotePage::Modes: count = CameraModeCount; break;
+        case RemotePage::Menu: count = 5; break;
+        case RemotePage::Image: count = static_cast<uint8_t>(ImageOption::Count); break;
+        case RemotePage::EditImage: count = imageControl(ui.edit).count; break;
+        case RemotePage::Camera: count = 3; break;
+        case RemotePage::Power: count = camera.ready() ? 3 : 2; break;
+        case RemotePage::ConfirmOff: count = 2; break;
+        case RemotePage::Info: return;
+    }
+    ui.cursor = (ui.cursor + 1) % count;
+}
+
+void holdB() {
+    switch (ui.page) {
+        case RemotePage::Home:
+            if (!ui.countdown && !camera.capturing() && camera.work() == CameraWork::None) openPage(RemotePage::Menu);
+            break;
+        case RemotePage::Modes:
+        case RemotePage::Menu: openPage(RemotePage::Home); break;
+        case RemotePage::Image: openPage(RemotePage::Menu, 0); break;
+        case RemotePage::EditImage: openPage(RemotePage::Image, static_cast<uint8_t>(ui.edit)); break;
+        case RemotePage::Camera: openPage(RemotePage::Menu, 2); break;
+        case RemotePage::Power: openPage(RemotePage::Menu, 3); break;
+        case RemotePage::ConfirmOff: openPage(RemotePage::Power); break;
+        case RemotePage::Info: openPage(RemotePage::Menu, 4); break;
+    }
+}
+
+void updateButtons() {
+    if (M5.BtnA.wasPressed()) {
+        aPressStart = millis();
+        wakeScreen();
+    }
+    if (M5.BtnA.wasReleased() && millis() - aPressStart < BUTTON_HOLD_MS) {
+        wakeScreen();
+        buttonA();
+    }
+    if (M5.BtnB.wasPressed()) {
+        bHoldHandled = false;
+        wakeScreen();
+    }
+    if (M5.BtnB.pressedFor(BUTTON_HOLD_MS) && !bHoldHandled) {
+        bHoldHandled = true;
+        wakeScreen();
+        holdB();
+    }
+    if (M5.BtnB.wasReleased() && !bHoldHandled) {
+        wakeScreen();
+        buttonB();
+    }
+}
+
+void updatePower() {
+    const uint32_t now = millis();
+    if (camera.capturing() || camera.work() != CameraWork::None || ui.countdown) {
+        if (!screenAwake) wakeScreen();
+        lastActivity = now;
+        return;
+    }
+    if (screenAwake && now - lastActivity >= SCREEN_OFF_TIMEOUT_MS) {
+        screenAwake = false;
         M5.Display.setBrightness(0);
     }
+    if (now - lastActivity >= AUTO_SLEEP_TIMEOUT_MS) {
+        lastActivity = now;
+        camera.disconnect();
+        M5.Power.powerOff();
+    }
+}
 
-    // Auto deep power-off after long inactivity
-    if (!gState.isRecording && gState.countdownSeconds == 0 &&
-        (now - gLastActivityMs >= AUTO_SLEEP_TIMEOUT_MS)) {
-        enterSleep();
+void handleSerial(const char* command) {
+    if (!*command) return;
+    wakeScreen();
+    if (!strcmp(command, "auth")) camera.checkAuthorization();
+    else if (!strcmp(command, "secure")) camera.checkEncryption();
+    else if (!strcmp(command, "info")) camera.refreshInfo();
+    else if (!strcmp(command, "image")) camera.getImageOptions();
+    else if (!strncmp(command, "ev ", 3)) {
+        long value;
+        char extra;
+        if (sscanf(command + 3, "%ld %c", &value, &extra) == 1 && value > INT32_MIN && value < INT32_MAX) {
+            camera.setImageOption(ImageOption::Ev, value);
+        } else {
+            Serial.println("Usage: ev <signed raw value>");
+        }
+    } else if (!strncmp(command, "clock ", 6)) {
+        long long utc;
+        long offset;
+        char extra;
+        if (sscanf(command + 6, "%lld %ld %c", &utc, &offset, &extra) == 2 &&
+            utc >= 1577836800 && utc <= std::numeric_limits<time_t>::max() && offset >= -43200 && offset <= 50400) {
+            const timeval clock = {static_cast<time_t>(utc), 0};
+            if (!settimeofday(&clock, nullptr)) {
+                clockOffset = offset;
+                ui.clockReady = true;
+                Serial.println("Stick clock set. Camera > Sync time sends it to the camera.");
+            } else {
+                Serial.println("Stick clock update failed");
+            }
+        } else {
+            Serial.println("Usage: clock <UTC Unix seconds> <offset seconds>");
+        }
+    } else {
+        Serial.println("Commands: info, image, auth, secure, ev <raw>, clock <UTC seconds> <offset seconds>");
+    }
+}
+
+void updateSerial() {
+    static char line[96];
+    static size_t length = 0;
+    static bool overflow = false;
+    for (size_t read = 0; read < sizeof(line) && Serial.available(); ++read) {
+        const char c = Serial.read();
+        if (c == '\r' || c == '\n') {
+            line[length] = '\0';
+            if (!overflow) handleSerial(line);
+            length = 0;
+            overflow = false;
+        } else if (!overflow && length < sizeof(line) - 1) {
+            line[length++] = c;
+        } else {
+            overflow = true;
+        }
+    }
+}
+
+void syncPage(bool wasReady, CameraMode previousMode) {
+    if (camera.capturing() && ui.page != RemotePage::Home) openPage(RemotePage::Home);
+    if (wasReady != camera.ready()) {
+        if (ui.page == RemotePage::Power) ui.cursor = 0;
+        if (!camera.ready() && (ui.page == RemotePage::Modes || ui.page == RemotePage::Image ||
+            ui.page == RemotePage::EditImage || ui.page == RemotePage::Camera || ui.page == RemotePage::ConfirmOff)) {
+            openPage(RemotePage::Home);
+        }
+    }
+    if (previousMode != camera.mode()) {
+        if (ui.page == RemotePage::EditImage) openPage(RemotePage::Image, static_cast<uint8_t>(ui.edit));
+        if (ui.page == RemotePage::Image) camera.getImageOptions();
     }
 }
 }  // namespace
@@ -221,33 +323,31 @@ void setup() {
     auto cfg = M5.config();
     M5.begin(cfg);
     Serial.begin(115200);
-
     M5.Display.setBrightness(LCD_ACTIVE_BRIGHTNESS);
-    gUi.begin();
-    gBle.begin();
-
-    gLastActivityMs = millis();
-    gState.batteryPercent = M5.Power.getBatteryLevel();
-    gUi.draw(gState);
+    screen.begin();
+    lastActivity = millis();
+    ui.stickBattery = M5.Power.getBatteryLevel();
+    screen.draw(ui, camera);
+    camera.begin();
 }
 
 void loop() {
     M5.update();
-    gBle.update();
-    handleButtons();
-    checkImuShake();
-    updateTimersAndPower();
+    const bool wasReady = camera.ready();
+    const CameraMode previousMode = camera.mode();
+    camera.update();
+    syncPage(wasReady, previousMode);
+    updateButtons();
+    updateCountdown();
+    checkShake();
+    updateSerial();
+    updatePower();
 
-    // Sync BLE & battery status to UI state
-    gState.bleConnected = gBle.isConnected();
-    gState.bleScanning = gBle.isScanning();
-    gState.deviceName = gBle.deviceName();
-    gState.batteryPercent = M5.Power.getBatteryLevel();
-
-    if (gScreenAwake && (millis() - gLastUiDrawMs >= 100)) {
-        gLastUiDrawMs = millis();
-        gUi.draw(gState);
+    const uint32_t now = millis();
+    if (screenAwake && now - lastDraw >= 100) {
+        lastDraw = now;
+        if (ui.page == RemotePage::Info) ui.stickBattery = M5.Power.getBatteryLevel();
+        screen.draw(ui, camera);
     }
-
-    delay(15);
+    delay(10);
 }

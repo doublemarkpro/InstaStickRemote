@@ -1,296 +1,1042 @@
 #include "insta360_ble.h"
 #include "config.h"
-#include <vector>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <esp_system.h>
 
 namespace {
-Insta360BLE* gBleInstance = nullptr;
+using namespace ucd2;
+namespace pb = ucd2::proto;
+
+constexpr uint16_t GetOptions = 8;
+constexpr uint16_t SetOptions = 7;
+constexpr uint16_t GetImage = 10;
+constexpr uint16_t SetImage = 9;
+constexpr uint16_t GetStatus = 15;
+constexpr uint16_t Success = 200;
+constexpr uint16_t ImageFields[] = {59, 53, 33, 63, 43, 35, 7, 31, 39, 26};
+static_assert(sizeof(ImageFields) / sizeof(*ImageFields) == static_cast<uint8_t>(ImageOption::Count), "Image option map is incomplete");
+
+Insta360BLE* instance = nullptr;
 
 class ScanCallbacks : public NimBLEAdvertisedDeviceCallbacks {
-    void onResult(NimBLEAdvertisedDevice* advertisedDevice) override {
-        if (gBleInstance) {
-            gBleInstance->onDeviceFound(advertisedDevice);
-        }
-    }
+    void onResult(NimBLEAdvertisedDevice* device) override { instance->onAdvertisement(*device); }
 };
 
-class ClientCallbacks : public NimBLEClientCallbacks {
-    void onDisconnect(NimBLEClient* pClient) override {
-        (void)pClient;
-        if (gBleInstance) {
-            gBleInstance->onDisconnected();
-        }
-    }
-};
+ScanCallbacks scanCallbacks;
 
-void notifyCallback(NimBLERemoteCharacteristic* pChar, uint8_t* pData, size_t length, bool isNotify) {
-    (void)pChar;
-    (void)isNotify;
-    if (gBleInstance && pData && length > 0) {
-        gBleInstance->onNotify(pData, length);
-    }
+void scanComplete(NimBLEScanResults) {}
+
+void notify(NimBLERemoteCharacteristic* characteristic, uint8_t* data, size_t size, bool) {
+    instance->onNotification(characteristic->getRemoteService()->getClient()->getConnId(), data, size);
 }
 
-ScanCallbacks gScanCallbacks;
-ClientCallbacks gClientCallbacks;
-}  // namespace
-
-void Insta360BLE::begin() {
-    gBleInstance = this;
-    NimBLEDevice::init("StickS3-Remote");
-    NimBLEDevice::setPower(ESP_PWR_LVL_P6);
-    NimBLEDevice::setMTU(185);
-    startScan();
+bool reached(uint32_t now, uint32_t deadline) {
+    return static_cast<int32_t>(now - deadline) >= 0;
 }
 
-void Insta360BLE::startScan() {
-    if (isConnected()) {
-        disconnect();
+bool serialSuffix(const String& serial) {
+    if (serial.length() < 6) return false;
+    for (size_t i = serial.length() - 6; i < serial.length(); ++i) {
+        const char c = serial[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z'))) return false;
     }
-    if (pendingDevice_) {
-        delete pendingDevice_;
-        pendingDevice_ = nullptr;
-    }
-    pendingConnect_ = false;
-
-    NimBLEScan* scan = NimBLEDevice::getScan();
-    scan->setAdvertisedDeviceCallbacks(&gScanCallbacks, false);
-    scan->setActiveScan(true);
-    scan->setInterval(45);
-    scan->setWindow(30);
-    scan->start(5, false);
-
-    scanning_ = true;
-    lastScanMs_ = millis();
-    connectedName_ = "SCANNING";
-    lastFeedback_ = "Scanning BLE...";
-    Serial.println("[BLE] Scan started");
-}
-
-void Insta360BLE::disconnect() {
-    if (client_ && client_->isConnected()) {
-        client_->disconnect();
-    }
-    writeChar_ = nullptr;
-    notifyChar_ = nullptr;
-}
-
-bool Insta360BLE::isConnected() const {
-    return client_ != nullptr && client_->isConnected() && writeChar_ != nullptr;
-}
-
-bool Insta360BLE::isLikelyInsta360(NimBLEAdvertisedDevice* dev) {
-    if (!dev) return false;
-    if (dev->isAdvertisingService(NimBLEUUID(INSTA_SERVICE_UUID_PRIMARY)) ||
-        dev->isAdvertisingService(NimBLEUUID(INSTA_SERVICE_UUID_ALT))) {
-        return true;
-    }
-    if (dev->haveName()) {
-        String name = dev->getName().c_str();
-        name.toLowerCase();
-        if (name.indexOf("insta360") >= 0 ||
-            name.indexOf("ace pro") >= 0 ||
-            name.indexOf("acepro") >= 0 ||
-            name.indexOf("x3") >= 0 ||
-            name.indexOf("x4") >= 0 ||
-            name.indexOf("x5") >= 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-void Insta360BLE::onDeviceFound(NimBLEAdvertisedDevice* dev) {
-    if (!isLikelyInsta360(dev)) return;
-
-    Serial.printf("[BLE] Found candidate: %s (%s)\n",
-                  dev->getName().c_str(),
-                  dev->getAddress().toString().c_str());
-
-    NimBLEDevice::getScan()->stop();
-    scanning_ = false;
-
-    if (pendingDevice_) {
-        delete pendingDevice_;
-    }
-    pendingDevice_ = new NimBLEAdvertisedDevice(*dev);
-    pendingConnect_ = true;
-}
-
-void Insta360BLE::onDisconnected() {
-    Serial.println("[BLE] Disconnected");
-    writeChar_ = nullptr;
-    notifyChar_ = nullptr;
-    connectedName_ = "OFFLINE";
-    lastFeedback_ = "Disconnected";
-}
-
-void Insta360BLE::onNotify(const uint8_t* data, size_t len) {
-    Serial.printf("[BLE] RX (%u bytes): ", static_cast<unsigned>(len));
-    for (size_t i = 0; i < len; ++i) {
-        Serial.printf("%02X ", data[i]);
-    }
-    Serial.println();
-
-    if (len >= 8 && data[7] == 0xC8) {
-        lastFeedback_ = "CAM OK (0xC8)";
-    }
-}
-
-bool Insta360BLE::connectPendingDevice() {
-    if (!pendingDevice_) return false;
-
-    if (!client_) {
-        client_ = NimBLEDevice::createClient();
-        client_->setClientCallbacks(&gClientCallbacks, false);
-        client_->setConnectionParams(12, 24, 0, 100);
-        client_->setConnectTimeout(5);
-    }
-
-    lastFeedback_ = "Connecting...";
-    if (!client_->connect(pendingDevice_)) {
-        Serial.println("[BLE] Connect failed");
-        lastFeedback_ = "Connect Failed";
-        delete pendingDevice_;
-        pendingDevice_ = nullptr;
-        pendingConnect_ = false;
-        return false;
-    }
-
-    NimBLERemoteService* svc = client_->getService(INSTA_SERVICE_UUID_PRIMARY);
-    const char* writeUuid = INSTA_WRITE_UUID_PRIMARY;
-    const char* notifyUuid = INSTA_NOTIFY_UUID_PRIMARY;
-
-    if (!svc) {
-        svc = client_->getService(INSTA_SERVICE_UUID_ALT);
-        writeUuid = INSTA_WRITE_UUID_ALT;
-        notifyUuid = INSTA_NOTIFY_UUID_ALT;
-    }
-
-    if (!svc) {
-        Serial.println("[BLE] BE80/CE80 service not found");
-        lastFeedback_ = "No BE80 Service";
-        client_->disconnect();
-        delete pendingDevice_;
-        pendingDevice_ = nullptr;
-        pendingConnect_ = false;
-        return false;
-    }
-
-    writeChar_ = svc->getCharacteristic(writeUuid);
-    notifyChar_ = svc->getCharacteristic(notifyUuid);
-
-    if (notifyChar_ && notifyChar_->canNotify()) {
-        notifyChar_->subscribe(true, notifyCallback);
-    }
-
-    if (!writeChar_) {
-        Serial.println("[BLE] Write characteristic missing");
-        lastFeedback_ = "No Write Char";
-        client_->disconnect();
-        delete pendingDevice_;
-        pendingDevice_ = nullptr;
-        pendingConnect_ = false;
-        return false;
-    }
-
-    String rawName = pendingDevice_->haveName() ? String(pendingDevice_->getName().c_str()) : String("ACE3");
-    if (rawName.length() > 8) {
-        rawName = rawName.substring(0, 8);
-    }
-    connectedName_ = rawName;
-    lastFeedback_ = "BLE Ready";
-    Serial.printf("[BLE] Connected to %s\n", connectedName_.c_str());
-
-    delete pendingDevice_;
-    pendingDevice_ = nullptr;
-    pendingConnect_ = false;
     return true;
 }
 
+String stringField(View body, uint32_t field) {
+    View bytes;
+    if (!pb::getBytes(body, field, bytes) || bytes.size == 0 || bytes.size > 160) return {};
+    return String(reinterpret_cast<const char*>(bytes.data), bytes.size);
+}
+
+uint64_t numberField(View body, uint32_t field) {
+    uint64_t value = 0;
+    pb::getVarint(body, field, value);
+    return value;
+}
+
+// Proto3 omits defaults. A missing value is known only if the response lists that option.
+bool optionNumber(View reply, View options, uint16_t field, uint64_t& value) {
+    value = 0;
+    return pb::getVarint(options, field, value) || pb::containsVarint(reply, 1, field);
+}
+
+void printPayload(const char* name, View payload) {
+    Serial.printf("[UCD2] %s:", name);
+    for (size_t i = 0; i < payload.size; ++i) Serial.printf(" %02X", payload.data[i]);
+    Serial.println();
+}
+
+String makeUuid() {
+    uint8_t random[16];
+    esp_fill_random(random, sizeof(random));
+    random[6] = (random[6] & 0x0F) | 0x40;
+    random[8] = (random[8] & 0x3F) | 0x80;
+    char uuid[37];
+    snprintf(uuid, sizeof(uuid), "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+             random[0], random[1], random[2], random[3], random[4], random[5], random[6], random[7],
+             random[8], random[9], random[10], random[11], random[12], random[13], random[14], random[15]);
+    return String(uuid);
+}
+}  // namespace
+
+void Insta360BLE::begin() {
+    if (prefs_.begin("camera", false)) {
+        savedAddress_ = prefs_.getString("address");
+        savedSuffix_ = prefs_.getString("suffix");
+        if (savedSuffix_.length() != 6 || !serialSuffix(savedSuffix_)) savedSuffix_ = "";
+        savedSuffix_.toCharArray(cameraLabel_, sizeof(cameraLabel_));
+    }
+
+    candidates_ = xQueueCreate(8, sizeof(Candidate));
+    notifications_ = xQueueCreate(16, sizeof(Notification));
+    if (!candidates_ || !notifications_) {
+        show("BLE memory error");
+        autoScan_ = false;
+        return;
+    }
+    instance = this;
+    NimBLEDevice::init("StickS3-Remote");
+    NimBLEDevice::setPower(ESP_PWR_LVL_P6);
+    NimBLEDevice::setMTU(517);
+    auto* scan = NimBLEDevice::getScan();
+    scan->setAdvertisedDeviceCallbacks(&scanCallbacks, true);
+    scan->setMaxResults(0);
+    scan->setActiveScan(true);
+    scan->setInterval(45);
+    scan->setWindow(30);
+    beginScan(5000);
+}
+
+void Insta360BLE::beginScan(uint32_t duration) {
+    if (!candidates_ || !notifications_) return;
+    auto* scan = NimBLEDevice::getScan();
+    scan->stop();
+    scan->clearResults();
+    xQueueReset(candidates_);
+    // NimBLE 1.x takes whole seconds. The loop enforces the precise wake probe deadline.
+    if (scan->start((duration + 999) / 1000, scanComplete, false)) {
+        link_ = CameraLink::Scanning;
+        linkDeadline_ = millis() + duration;
+    } else {
+        link_ = CameraLink::Offline;
+        nextScanAt_ = millis() + 2000;
+        tryWake_ = false;
+        wakeRetryScan_ = false;
+        show("Scan failed");
+    }
+}
+
+void Insta360BLE::onAdvertisement(NimBLEAdvertisedDevice& device) {
+    const bool service = device.isAdvertisingService(NimBLEUUID(INSTA_SERVICE_UUID_PRIMARY));
+    const std::string name = device.haveName() ? device.getName() : std::string();
+    if (!service && name.size() != 6) return;
+    const auto address = device.getAddress();
+    Candidate candidate{};
+    candidate.address.type = address.getType();
+    std::memcpy(candidate.address.val, address.getNative(), sizeof(candidate.address.val));
+    candidate.hasService = service;
+    snprintf(candidate.name, sizeof(candidate.name), "%s", name.c_str());
+    xQueueSend(candidates_, &candidate, 0);
+}
+
+bool Insta360BLE::isCandidate(const Candidate& candidate) const {
+    const String address(NimBLEAddress(candidate.address).toString().c_str());
+    if (address == rejectedAddress_ && !reached(millis(), rejectedUntil_)) return false;
+    if (savedAddress_.length() || savedSuffix_.length()) {
+        return address == savedAddress_ || (savedSuffix_.length() && savedSuffix_ == candidate.name);
+    }
+    return candidate.hasService;
+}
+
+void Insta360BLE::connect(const Candidate& candidate) {
+    NimBLEDevice::getScan()->stop();
+    NimBLEDevice::getScan()->clearResults();
+    link_ = CameraLink::Connecting;
+    tryWake_ = false;
+    wakeRetryScan_ = false;
+    if (!client_) {
+        client_ = NimBLEDevice::createClient();
+        if (client_) {
+            client_->setConnectionParams(12, 24, 0, 200);
+            client_->setConnectTimeout(3);
+        }
+    }
+    if (client_ && client_->connect(NimBLEAddress(candidate.address))) {
+        auto* service = client_->getService(INSTA_SERVICE_UUID_PRIMARY);
+        if (service) {
+            auto* tx = service->getCharacteristic(INSTA_WRITE_UUID_PRIMARY);
+            auto* rx = service->getCharacteristic(INSTA_NOTIFY_UUID_PRIMARY);
+            connection_ = client_->getConnId();
+            xQueueReset(notifications_);
+            if (tx && tx->canWrite() && rx && rx->canNotify() && rx->getDescriptor(NimBLEUUID(uint16_t(0x2902))) &&
+                rx->subscribe(true, notify, true)) {
+                writeChar_ = tx;
+                link_ = CameraLink::Syncing;
+                syncStep_ = 1;
+                if (candidate.name[0]) snprintf(cameraLabel_, sizeof(cameraLabel_), "%.9s", candidate.name);
+                Serial.printf("[BLE] Subscribed, MTU %u\n", client_->getMTU());
+                return;
+            }
+        }
+    }
+    rejectedAddress_ = NimBLEAddress(candidate.address).toString().c_str();
+    rejectedUntil_ = millis() + 4500;
+    resetLink();
+    show("Connect failed");
+}
+
+void Insta360BLE::onNotification(uint16_t connection, const uint8_t* data, size_t size) {
+    Notification item{};
+    if (!size || size > sizeof(item.data)) return;
+    item.connection = connection;
+    item.size = size;
+    std::memcpy(item.data, data, size);
+    xQueueSend(notifications_, &item, 0);
+}
+
+void Insta360BLE::processNotifications() {
+    if (!notifications_) return;
+    Notification item;
+    Bytes frame;
+    while (xQueueReceive(notifications_, &item, 0) == pdTRUE) {
+        if (item.connection != connection_) continue;
+        receiver_.append({item.data, item.size});
+        while (receiver_.next(frame)) {
+            if (frame[6] != 4) continue;  // Camera heartbeat needs no BLE reply.
+            const bool encrypted = frame[5] == EncryptedHeaderSize;
+            Bytes plaintext;
+            View payload(frame.data() + frame[5], readLE32(frame.data() + 8));
+            if (encrypted) {
+                if (!crypto_.open(View(frame), plaintext)) continue;
+                payload = View(plaintext);
+            }
+            Message message;
+            if (decodeMessage(payload, message)) onMessage(message, encrypted);
+        }
+    }
+}
+
+void Insta360BLE::resetLink() {
+    if (client_ && client_->isConnected()) client_->disconnect();
+    link_ = CameraLink::Offline;
+    writeChar_ = nullptr;
+    connection_ = BLE_HS_CONN_HANDLE_NONE;
+    receiver_.clear();
+    crypto_.clear();
+    pending_ = {};
+    work_ = CameraWork::None;
+    powerAccepted_ = false;
+    mode_ = CameraMode::Unknown;
+    imageMode_ = CameraMode::Unknown;
+    info_ = {};
+    captureState_ = -1;
+    captureSeconds_ = 0;
+    syncStep_ = 0;
+    sequence_ = 0;
+    msgId_ = 0;
+    queryMode_ = false;
+    refreshInfo_ = false;
+    refreshImage_ = false;
+    nextScanAt_ = millis() + 1500;
+}
+
+void Insta360BLE::disconnect() {
+    autoScan_ = false;
+    tryWake_ = false;
+    wakeRetryScan_ = false;
+    if (candidates_ && notifications_) {
+        NimBLEDevice::getScan()->stop();
+        if (link_ == CameraLink::Waking) NimBLEDevice::getAdvertising()->stop();
+    }
+    resetLink();
+}
+
+void Insta360BLE::reconnect() {
+    if (ready() && !guardIdle()) return;
+    disconnect();
+    autoScan_ = true;
+    beginScan(5000);
+}
+
+void Insta360BLE::wakeCamera() {
+    if (tryWake_ || wakeRetryScan_ || link_ == CameraLink::Waking || link_ == CameraLink::Connecting ||
+        link_ == CameraLink::Syncing || ready()) return;
+    if (savedSuffix_.length() != 6) {
+        show("Connect once first");
+        return;
+    }
+    autoScan_ = true;
+    tryWake_ = true;
+    wakeRetryScan_ = false;
+    beginScan(1500);
+}
+
+void Insta360BLE::startWakeBroadcast() {
+    uint8_t data[] = {
+        0x02, 0x01, 0x05, 0x1B, 0xFF, 0x4C, 0x00, 0x02, 0x15,
+        0x09, 'O', 'R', 'B', 'I', 'T', 0x09, 0xFF, 0x0F, 0x00,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xE4, 0x01
+    };
+    static_assert(sizeof(data) == 31, "ORBIT requires a 31-byte legacy advertisement");
+    std::memcpy(data + 19, savedSuffix_.c_str(), 6);
+    NimBLEAdvertisementData packet;
+    packet.addData(reinterpret_cast<char*>(data), sizeof(data));
+    auto* advertising = NimBLEDevice::getAdvertising();
+    advertising->setAdvertisementType(BLE_GAP_CONN_MODE_UND);
+    advertising->setScanResponse(false);
+    advertising->setMinInterval(160);
+    advertising->setMaxInterval(160);
+    advertising->setAdvertisementData(packet);
+    if (!advertising->start(5)) {
+        show("Wake broadcast failed");
+        nextScanAt_ = millis() + 2500;
+        return;
+    }
+    link_ = CameraLink::Waking;
+    linkDeadline_ = millis() + 5000;
+}
+
+void Insta360BLE::updateLink() {
+    const uint32_t now = millis();
+    if (link_ == CameraLink::Syncing || ready()) {
+        if (client_->isConnected()) return;
+        const bool shuttingDown = work_ == CameraWork::PowerOff && powerAccepted_;
+        if (shuttingDown) autoScan_ = false;
+        resetLink();
+        show(shuttingDown ? "Camera off" : "Link lost");
+        return;
+    }
+    if (link_ == CameraLink::Scanning) {
+        Candidate candidate;
+        while (xQueueReceive(candidates_, &candidate, 0) == pdTRUE) {
+            if (isCandidate(candidate)) {
+                connect(candidate);
+                return;
+            }
+        }
+        if (!reached(now, linkDeadline_) && NimBLEDevice::getScan()->isScanning()) return;
+        NimBLEDevice::getScan()->stop();
+        link_ = CameraLink::Offline;
+        nextScanAt_ = now + 4000;
+        if (tryWake_) {
+            tryWake_ = false;
+            startWakeBroadcast();
+        } else if (wakeRetryScan_) {
+            wakeRetryScan_ = false;
+            show("Wake not confirmed");
+        }
+        return;
+    }
+    if (link_ == CameraLink::Waking && reached(now, linkDeadline_)) {
+        NimBLEDevice::getAdvertising()->stop();
+        wakeRetryScan_ = true;
+        beginScan(15000);
+    } else if (link_ == CameraLink::Offline && autoScan_ && reached(now, nextScanAt_)) {
+        beginScan(5000);
+    }
+}
+
+void Insta360BLE::saveCameraTarget() {
+    if (!serialSuffix(info_.serial)) return;
+    const String suffix = info_.serial.substring(info_.serial.length() - 6);
+    const String address(client_->getPeerAddress().toString().c_str());
+    if (savedSuffix_ != suffix) prefs_.putString("suffix", suffix);
+    if (savedAddress_ != address) prefs_.putString("address", address);
+    savedSuffix_ = suffix;
+    savedAddress_ = address;
+    savedSuffix_.toCharArray(cameraLabel_, sizeof(cameraLabel_));
+}
+
 void Insta360BLE::update() {
-    if (pendingConnect_) {
-        connectPendingDevice();
+    processNotifications();
+    updateLink();
+    updateRequests();
+}
+
+void Insta360BLE::show(const char* message) {
+    feedback_ = message;
+    feedbackAt_ = millis();
+    Serial.printf("[UCD2] %s\n", message);
+}
+
+const char* Insta360BLE::feedback() const {
+    return millis() - feedbackAt_ < 2200 ? feedback_ : "";
+}
+
+bool Insta360BLE::canSend() const {
+    return writeChar_ && client_->isConnected() && pending_.kind == Reply::None;
+}
+
+bool Insta360BLE::guardIdle() {
+    if (!ready()) show("Connect camera first");
+    else if (!captureKnown()) show("Checking capture");
+    else if (capturing()) show("Stop capture first");
+    else if (work_ != CameraWork::None || !canSend()) show("Please wait");
+    else return true;
+    return false;
+}
+
+void Insta360BLE::request(Reply kind, uint16_t code, const Bytes& body, uint32_t timeout, bool encrypted) {
+    if (!canSend()) {
+        requestFailed(kind, "BLE unavailable");
+        return;
+    }
+    if (++msgId_ >= MessageIdMask) msgId_ = 1;
+    const Bytes message = makeMessage(code, msgId_, View(body));
+    Bytes frame = makeHeader(++sequence_, message.size(), encrypted);
+    if (encrypted) {
+        if (!crypto_.seal(View(message), frame)) {
+            requestFailed(kind, "Encrypt failed");
+            return;
+        }
+    } else {
+        frame.insert(frame.end(), message.begin(), message.end());
+    }
+    appendChecksum(frame);
+
+    const uint16_t mtu = client_->getMTU();
+    const size_t maxChunk = std::min<size_t>(mtu >= 23 ? mtu - 3 : 20, 206);
+    pending_.kind = kind;
+    pending_.id = msgId_;
+    pending_.deadline = millis() + timeout;
+    Serial.printf("[UCD2] TX %u id=%lu len=%u\n", code, static_cast<unsigned long>(msgId_), unsigned(frame.size()));
+    for (size_t offset = 0; offset < frame.size(); offset += maxChunk) {
+        const size_t size = std::min(maxChunk, frame.size() - offset);
+        if (!writeChar_->writeValue(frame.data() + offset, size, true)) {
+            pending_ = {};
+            requestFailed(kind, "BLE write failed");
+            return;
+        }
+    }
+}
+
+void Insta360BLE::getOptions(Reply kind, std::initializer_list<uint16_t> options, bool encrypted) {
+    Bytes body;
+    for (auto option : options) pb::putVarint(body, 1, option);
+    request(kind, GetOptions, body, 2500, encrypted);
+}
+
+void Insta360BLE::setOptions(Reply kind, std::initializer_list<uint16_t> options, const Bytes& fields, uint32_t timeout) {
+    Bytes body;
+    for (auto option : options) pb::putVarint(body, 1, option);
+    pb::putBytes(body, 2, View(fields));
+    request(kind, SetOptions, body, timeout);
+}
+
+void Insta360BLE::updateRequests() {
+    if (!writeChar_) return;
+    const uint32_t now = millis();
+    if (pending_.kind != Reply::None) {
+        if (reached(now, pending_.deadline)) {
+            const Reply expected = pending_.kind;
+            pending_ = {};
+            requestFailed(expected, "Camera reply timeout");
+        }
         return;
     }
 
-    if (scanning_ && !NimBLEDevice::getScan()->isScanning()) {
-        scanning_ = false;
+    switch (syncStep_) {
+        case 1:
+            ++syncStep_;
+            getOptions(Reply::Modes, {40, 41});
+            return;
+        case 2:
+            ++syncStep_;
+            request(Reply::Status, GetStatus);
+            return;
+        case 3:
+            syncStep_ = 0;
+            getOptions(Reply::Info, {48, 30, 15, 11, 20, 176, 97, 14, 128});
+            return;
     }
 
-    // Periodically re-scan when disconnected
-    if (!isConnected() && !scanning_ && (millis() - lastScanMs_ > 6000)) {
-        startScan();
+    if (work_ == CameraWork::Switching) {
+        if (!reached(now, workDeadline_)) return;
+        if (mode_ == requestedMode_ && modeRevision_ != startModeRevision_) finishWork("Mode ready");
+        else getOptions(Reply::ConfirmMode, {40, 41});
+        return;
+    }
+    if (work_ == CameraWork::PowerOff) {
+        if (reached(now, workDeadline_)) finishWork("Power off unconfirmed");
+        return;
+    }
+    if (work_ != CameraWork::None) {
+        completeCaptureIfConfirmed();
+        if (work_ == CameraWork::None) return;
+        if (reached(now, workDeadline_)) {
+            // Recheck before re-enabling the shutter. Never retransmit a mutating command.
+            captureState_ = -1;
+            pollAt_ = now;
+            finishWork("Capture unconfirmed");
+        } else if (reached(now, pollAt_)) {
+            pollAt_ = now + 1800;
+            request(Reply::Status, GetStatus);
+        }
+        return;
+    }
+
+    if ((!captureKnown() || (capturing() && now - captureUpdateAt_ > 3000)) && reached(now, pollAt_)) {
+        pollAt_ = now + 1800;
+        request(Reply::Status, GetStatus);
+    } else if (queryMode_) {
+        queryMode_ = false;
+        getOptions(Reply::Modes, {40, 41});
+    } else if (refreshInfo_ && ready()) {
+        refreshInfo_ = false;
+        getOptions(Reply::Info, {48, 30, 15, 11, 20, 176, 97, 14, 128});
+    } else if (refreshImage_ && ready()) {
+        refreshImage_ = false;
+        getImageOptions();
     }
 }
 
-bool Insta360BLE::sendRaw(const uint8_t* data, size_t len, const char* label) {
-    if (!isConnected()) {
-        lastFeedback_ = "Not Connected";
-        return false;
+void Insta360BLE::selectMode(CameraMode mode) {
+    const auto* spec = cameraModeSpec(mode);
+    if (!spec || !guardIdle() || mode == mode_) return;
+    Bytes fields;
+    pb::putVarint(fields, spec->option, spec->subMode);
+    requestedMode_ = mode;
+    startModeRevision_ = modeRevision_;
+    work_ = CameraWork::Switching;
+    setOptions(Reply::SelectMode, {spec->option}, fields, 5000);
+}
+
+void Insta360BLE::shutter() {
+    if (!ready() || !captureKnown() || work_ != CameraWork::None || !canSend()) {
+        show("Camera not ready");
+        return;
+    }
+    const auto* spec = cameraModeSpec(mode_);
+    if (!spec) {
+        show("Select a mode first");
+        return;
+    }
+    if (capturing() && (!continuousCapture() || !spec->stop)) return;
+
+    work_ = capturing() ? CameraWork::Stopping : (spec->start == 3 ? CameraWork::Photo : CameraWork::Starting);
+    captureCommand_ = work_ == CameraWork::Stopping ? spec->stop : spec->start;
+    captureAck_ = false;
+    captureSaved_ = false;
+    captureRejected_ = false;
+    startCaptureRevision_ = captureRevision_;
+    Bytes fields;
+    if (spec->timelapseType) pb::putVarint(fields, 1, spec->timelapseType);
+    request(Reply::Capture, captureCommand_, fields, work_ == CameraWork::Stopping ? 30000 : 5000);
+}
+
+void Insta360BLE::powerOffCamera() {
+    if (!guardIdle()) return;
+    powerAccepted_ = false;
+    work_ = CameraWork::PowerOff;
+    workDeadline_ = millis() + 6000;
+    request(Reply::PowerOff, 219);
+}
+
+void Insta360BLE::refreshInfo() {
+    if (ready()) refreshInfo_ = true;
+}
+
+int Insta360BLE::toggle(CameraToggle option) const {
+    switch (option) {
+        case CameraToggle::Mute: return info_.mute;
+        case CameraToggle::Wake: return info_.wake;
+        case CameraToggle::Grid: return info_.grid;
+    }
+    return -1;
+}
+
+void Insta360BLE::setToggle(CameraToggle option, bool value) {
+    if (!guardIdle()) return;
+    if (toggle(option) < 0) {
+        show("Option unavailable");
+        return;
+    }
+    toggleRequest_ = option;
+    toggleRequestedValue_ = value;
+    const auto field = static_cast<uint16_t>(option);
+    Bytes fields;
+    pb::putVarint(fields, field, value);
+    setOptions(Reply::ToggleSet, {field}, fields);
+}
+
+void Insta360BLE::syncTime(uint64_t utcSeconds, int32_t offsetSeconds) {
+    if (!guardIdle()) return;
+    // Device options 12 and 13 are local Unix seconds and signed GMT offset in seconds.
+    Bytes fields;
+    pb::putVarint(fields, 12, static_cast<uint64_t>(static_cast<int64_t>(utcSeconds) + offsetSeconds));
+    pb::putVarint(fields, 13, static_cast<int64_t>(offsetSeconds));
+    setOptions(Reply::Clock, {12, 13}, fields);
+}
+
+int32_t Insta360BLE::imageValue(ImageOption option) const {
+    const auto index = static_cast<uint8_t>(option);
+    return imageOptionsCurrent() && index < static_cast<uint8_t>(ImageOption::Count) ? imageValues_[index] : UnknownValue;
+}
+
+void Insta360BLE::getImageOptions() {
+    if (!ready() || !cameraModeSpec(mode_)) return;
+    if (!canSend() || work_ != CameraWork::None) {
+        refreshImage_ = true;
+        return;
+    }
+    requestImageOptions(Reply::ImageGet);
+}
+
+void Insta360BLE::requestImageOptions(Reply reply) {
+    const auto* spec = cameraModeSpec(mode_);
+    if (!spec) return;
+    imageRequestMode_ = mode_;
+    Bytes body;
+    for (uint16_t field : ImageFields) pb::putVarint(body, 1, field);
+    pb::putVarint(body, 2, spec->functionMode);
+    request(reply, GetImage, body);
+}
+
+void Insta360BLE::setImageOption(ImageOption option, int32_t value) {
+    if (!guardIdle()) return;
+    if (mode_ != CameraMode::Video || option >= ImageOption::Resolution || value == UnknownValue) {
+        show("Image write unavailable");
+        return;
+    }
+    const uint16_t field = ImageFields[static_cast<uint8_t>(option)];
+    Bytes fields;
+    if (option == ImageOption::Zoom) {
+        const double factor = value / 100.0;
+        uint64_t bits;
+        std::memcpy(&bits, &factor, sizeof(bits));
+        pb::putFixed64(fields, field, bits);
+    } else if (option == ImageOption::Ev) {
+        const uint32_t zigzag = (static_cast<uint32_t>(value) << 1) ^ (value < 0 ? UINT32_MAX : 0);
+        pb::putVarint(fields, field, zigzag);
+    } else {
+        pb::putVarint(fields, field, value);
+    }
+    Bytes body;
+    pb::putVarint(body, 1, field);
+    pb::putBytes(body, 2, View(fields));
+    pb::putVarint(body, 3, CameraModes[0].functionMode);
+    imageRequestMode_ = mode_;
+    imageRequest_ = option;
+    imageRequestedValue_ = value;
+    request(Reply::ImageSet, SetImage, body);
+}
+
+void Insta360BLE::checkAuthorization() {
+    if (!guardIdle()) return;
+    String uuid = prefs_.getString("uuid");
+    if (uuid.length() != 36) {
+        uuid = makeUuid();
+        prefs_.putString("uuid", uuid);
+    }
+    const View id(reinterpret_cast<const uint8_t*>(uuid.c_str()), uuid.length());
+    Bytes body;
+    pb::putBytes(body, 1, id);
+    pb::putVarint(body, 2, 1);
+    pb::putBytes(body, 3, id);
+    request(Reply::Authorization, 39, body);
+}
+
+void Insta360BLE::checkEncryption() {
+    if (!guardIdle()) return;
+    crypto_.clear();
+    request(Reply::CryptoCapabilities, 240);
+}
+
+void Insta360BLE::onMessage(const Message& message, bool encrypted) {
+    if (message.code >= 8192) {
+        onEvent(message.code, message.body);
+        return;
+    }
+    if (pending_.kind == Reply::None || message.id != pending_.id) return;
+    const Reply expected = pending_.kind;
+    pending_ = {};
+    if (expected == Reply::CryptoProbe && !encrypted) {
+        crypto_.clear();
+        show("Scheme-3 reply was plain");
+        return;
+    }
+    if (message.code != Success) {
+        Serial.printf("[UCD2] RX error %u id=%lu\n", message.code, static_cast<unsigned long>(message.id));
+        requestFailed(expected, "Camera rejected");
+        return;
+    }
+    onReply(expected, message.body);
+}
+
+void Insta360BLE::onReply(Reply reply, View body) {
+    const uint32_t now = millis();
+    switch (reply) {
+        case Reply::Modes:
+            readMode(body);
+            break;
+        case Reply::Status: {
+            View status;
+            if (pb::getBytes(body, 1, status)) {
+                const auto state = numberField(status, 1);
+                if (state <= INT32_MAX) setCaptureState(state, std::min<uint64_t>(numberField(status, 2), UINT32_MAX));
+                completeCaptureIfConfirmed();
+            }
+            break;
+        }
+        case Reply::Info: {
+            readInfo(body);
+            if (link_ == CameraLink::Syncing) {
+                String model = info_.name;
+                model.toLowerCase();
+                if (model.indexOf("ace pro 3") < 0) {
+                    rejectedAddress_ = client_->getPeerAddress().toString().c_str();
+                    rejectedUntil_ = now + 15000;
+                    resetLink();
+                    show("Ace Pro 3 not confirmed");
+                    break;
+                }
+                saveCameraTarget();
+                link_ = CameraLink::Ready;
+                queryMode_ = mode_ == CameraMode::Unknown;
+                pollAt_ = now;
+                show("Connected");
+            }
+            break;
+        }
+        case Reply::SelectMode:
+            // Give the camera 250 ms to settle after its mode-change response.
+            workDeadline_ = now + 250;
+            break;
+        case Reply::ConfirmMode:
+            finishWork(readMode(body) && mode_ == requestedMode_ ? "Mode ready" : "Mode not confirmed");
+            break;
+        case Reply::Capture: {
+            captureAck_ = true;
+            pollAt_ = now + 800;
+            workDeadline_ = now + (work_ == CameraWork::Stopping ? 15000 : 5000);
+            View video;
+            if (captureCommand_ == 5 && pb::getBytes(body, 1, video)) {
+                const String path = stringField(video, 1);
+                if (path.length() && path[0] == '/') {
+                    Serial.printf("[UCD2] Saved video %s (%llu bytes)\n", path.c_str(),
+                                  static_cast<unsigned long long>(numberField(video, 2)));
+                    captureSaved_ = true;
+                    setCaptureState(0, 0);
+                }
+            }
+            completeCaptureIfConfirmed();
+            break;
+        }
+        case Reply::PowerOff:
+            powerAccepted_ = true;
+            workDeadline_ = now + 5000;
+            break;
+        case Reply::ToggleSet:
+            getOptions(Reply::ToggleRead, {static_cast<uint16_t>(toggleRequest_)});
+            break;
+        case Reply::ToggleRead: {
+            View options;
+            uint64_t value;
+            if (pb::getBytes(body, 2, options) && optionNumber(body, options, static_cast<uint16_t>(toggleRequest_), value)) {
+                readInfo(body);
+                show(value == toggleRequestedValue_ ? "Setting applied" : "Setting unchanged");
+            } else {
+                show("Setting unconfirmed");
+            }
+            break;
+        }
+        case Reply::Clock:
+            show("Clock command accepted");
+            break;
+        case Reply::ImageGet:
+            if (!readImageOptions(body) && mode_ == imageRequestMode_) show("Image read unavailable");
+            break;
+        case Reply::ImageSet:
+            if (pb::containsVarint(body, 1, ImageFields[static_cast<uint8_t>(imageRequest_)])) {
+                Serial.printf("[UCD2] Image opt %u accepted, value %ld\n", ImageFields[static_cast<uint8_t>(imageRequest_)],
+                              static_cast<long>(imageRequestedValue_));
+                if (mode_ == imageRequestMode_) requestImageOptions(Reply::ImageVerify);
+                else show("Accepted, mode changed");
+            } else {
+                show("Option rejected");
+            }
+            break;
+        case Reply::ImageVerify: {
+            const int32_t actual = readImageOptions(body) ? imageValue(imageRequest_) : UnknownValue;
+            if (actual == UnknownValue) show("Accepted, no readback");
+            else show(actual == imageRequestedValue_ ? "Setting applied" : "Readback differs");
+            break;
+        }
+        case Reply::Authorization:
+            Serial.printf("[UCD2] Authorization status %llu\n", static_cast<unsigned long long>(numberField(body, 1)));
+            break;
+        case Reply::CryptoCapabilities: {
+            if (!pb::containsVarint(body, 1, 3)) {
+                show("Scheme-3 unavailable");
+                break;
+            }
+            uint8_t key[65];
+            if (!crypto_.makePublicKey(key)) {
+                show("ECDH key error");
+                break;
+            }
+            Bytes fields;
+            pb::putVarint(fields, 1, 3);
+            pb::putBytes(fields, 2, {key, sizeof(key)});
+            request(Reply::CryptoExchange, 241, fields, 5000);
+            break;
+        }
+        case Reply::CryptoExchange: {
+            View key;
+            if (numberField(body, 1) != 1 || !pb::getBytes(body, 2, key) || !crypto_.acceptPeer(key)) {
+                crypto_.clear();
+                show("ECDH exchange failed");
+                break;
+            }
+            show("Scheme-3 key agreed");
+            getOptions(Reply::CryptoProbe, {48}, true);
+            break;
+        }
+        case Reply::CryptoProbe: {
+            View options;
+            const bool confirmed = pb::getBytes(body, 2, options) && stringField(options, 48) == info_.name;
+            show(confirmed ? "Encrypted read OK" : "Encrypted read unconfirmed");
+            crypto_.clear();
+            break;
+        }
+        case Reply::None:
+            break;
+    }
+}
+
+void Insta360BLE::requestFailed(Reply reply, const char* reason) {
+    switch (reply) {
+        case Reply::Status:
+            if (syncStep_ == 0 && work_ == CameraWork::None) captureState_ = -1;
+            pollAt_ = millis() + 1800;
+            break;
+        case Reply::Info:
+            if (link_ == CameraLink::Syncing) {
+                rejectedAddress_ = client_->getPeerAddress().toString().c_str();
+                rejectedUntil_ = millis() + 15000;
+                resetLink();
+            }
+            show(reason);
+            break;
+        case Reply::SelectMode:
+        case Reply::ConfirmMode:
+            mode_ = CameraMode::Unknown;
+            imageMode_ = CameraMode::Unknown;
+            queryMode_ = true;
+            finishWork(reason);
+            break;
+        case Reply::Capture:
+            captureState_ = -1;
+            pollAt_ = millis();
+            finishWork(reason);
+            break;
+        case Reply::PowerOff:
+            if (!powerAccepted_) finishWork(reason);
+            break;
+        case Reply::CryptoCapabilities:
+        case Reply::CryptoExchange:
+        case Reply::CryptoProbe:
+            crypto_.clear();
+            show(reason);
+            break;
+        case Reply::Modes:
+            show(reason);
+            break;
+        case Reply::ImageVerify:
+            show("Accepted, no readback");
+            break;
+        default:
+            show(reason);
+            break;
+    }
+}
+
+void Insta360BLE::onEvent(uint16_t code, View body) {
+    switch (code) {
+        case 8195: {
+            View battery;
+            if (pb::getBytes(body, 1, battery)) readBattery(battery);
+            break;
+        }
+        case 8197:
+            autoScan_ = false;
+            powerAccepted_ = true;
+            work_ = CameraWork::PowerOff;
+            workDeadline_ = millis() + 5000;
+            break;
+        case 8201: {
+            if (work_ == CameraWork::Starting && numberField(body, 1) == 2) captureRejected_ = true;
+            View video;
+            if (work_ == CameraWork::Stopping && pb::getBytes(body, 2, video) && stringField(video, 1).startsWith("/")) {
+                captureSaved_ = true;
+                setCaptureState(0, 0);
+            }
+            if (work_ == CameraWork::None && capturing()) {
+                pollAt_ = millis();
+                captureUpdateAt_ = pollAt_ - 3001;
+            }
+            completeCaptureIfConfirmed();
+            break;
+        }
+        case 8208: {
+            const auto state = numberField(body, 1);
+            if (state <= INT32_MAX) setCaptureState(state, std::min<uint64_t>(numberField(body, 2), UINT32_MAX));
+            completeCaptureIfConfirmed();
+            break;
+        }
+        case 8275:
+            if (body.size) setMode(numberField(body, 1), numberField(body, 2));
+            break;
+        case 8351: {
+            View media;
+            if (!pb::getBytes(body, 1, media) || numberField(media, 2) != 2) break;
+            String path = stringField(media, 1);
+            if (!path.length()) break;
+            Serial.printf("[UCD2] Media saved %s\n", path.c_str());
+            path.toLowerCase();
+            if (work_ == CameraWork::Photo && (path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".dng"))) {
+                captureSaved_ = true;
+                completeCaptureIfConfirmed();
+            }
+            break;
+        }
+    }
+}
+
+bool Insta360BLE::readMode(View body) {
+    View fields;
+    uint64_t photo = 0, video = 0;
+    if (!pb::getBytes(body, 2, fields) || !optionNumber(body, fields, 40, photo) ||
+        !optionNumber(body, fields, 41, video)) return false;
+    setMode(photo, video);
+    return mode_ != CameraMode::Unknown;
+}
+
+void Insta360BLE::setMode(uint64_t photo, uint64_t video) {
+    CameraMode newMode = CameraMode::Unknown;
+    for (uint8_t i = 0; i < CameraModeCount; ++i) {
+        const auto& spec = CameraModes[i];
+        if ((spec.option == 40 && video == 100 && photo == spec.subMode) ||
+            (spec.option == 41 && photo == 100 && video == spec.subMode)) {
+            newMode = static_cast<CameraMode>(i);
+            break;
+        }
+    }
+    ++modeRevision_;
+    if (mode_ != newMode) {
+        mode_ = newMode;
+        imageMode_ = CameraMode::Unknown;
+        Serial.printf("[UCD2] Mode photo=%llu video=%llu\n", static_cast<unsigned long long>(photo), static_cast<unsigned long long>(video));
+    }
+}
+
+void Insta360BLE::setCaptureState(int state, uint32_t seconds) {
+    captureState_ = state;
+    captureSeconds_ = seconds;
+    captureUpdateAt_ = millis();
+    ++captureRevision_;
+}
+
+void Insta360BLE::completeCaptureIfConfirmed() {
+    if (!captureAck_) return;
+    const bool freshStatus = captureRevision_ != startCaptureRevision_;
+    if (work_ == CameraWork::Starting) {
+        if (captureRejected_) finishWork("Capture rejected");
+        else if (freshStatus && continuousCapture()) finishWork("Capture started");
+    } else if (work_ == CameraWork::Stopping && (captureSaved_ || (freshStatus && captureState_ == 0))) {
+        finishWork(captureSaved_ ? "Video saved" : "Capture stopped");
+    } else if (work_ == CameraWork::Photo && captureSaved_) {
+        // The camera can still report state 4 until its final idle notification.
+        finishWork("Photo saved");
+    }
+}
+
+void Insta360BLE::finishWork(const char* message) {
+    work_ = CameraWork::None;
+    captureAck_ = false;
+    show(message);
+}
+
+void Insta360BLE::readBattery(View body) {
+    const uint64_t level = numberField(body, 2);
+    if (level <= 100) info_.battery = level;
+}
+
+void Insta360BLE::readInfo(View body) {
+    View fields;
+    if (!pb::getBytes(body, 2, fields)) return;
+    String text = stringField(fields, 48);
+    if (text.length()) info_.name = text;
+    text = stringField(fields, 30);
+    if (text.length()) info_.firmware = text;
+    text = stringField(fields, 15);
+    if (text.length()) info_.serial = text;
+    if (info_.name.length() && pb::containsVarint(body, 1, 48)) {
+        Serial.printf("[UCD2] %s %s S/N %s\n", info_.name.c_str(), info_.firmware.c_str(), info_.serial.c_str());
     }
 
-    bool ok = writeChar_->writeValue(data, len, INSTA_WRITE_WITH_RESPONSE);
-    Serial.printf("[BLE] TX %s (%uB) -> %s\n", label, static_cast<unsigned>(len), ok ? "OK" : "FAIL");
-    lastFeedback_ = ok ? String(label) : String("TX Failed");
-    return ok;
-}
-
-bool Insta360BLE::sendOpcode(uint16_t opcode, const uint8_t* payload, size_t payloadLen) {
-    uint32_t totalLen = static_cast<uint32_t>(16 + payloadLen);
-    std::vector<uint8_t> pkt;
-    pkt.reserve(totalLen);
-
-    pkt.push_back(totalLen & 0xFF);
-    pkt.push_back((totalLen >> 8) & 0xFF);
-    pkt.push_back((totalLen >> 16) & 0xFF);
-    pkt.push_back((totalLen >> 24) & 0xFF);
-
-    pkt.push_back(0x04);
-    pkt.push_back(0x00);
-    pkt.push_back(0x00);
-
-    pkt.push_back(opcode & 0xFF);
-    pkt.push_back((opcode >> 8) & 0xFF);
-
-    pkt.push_back(0x02);
-
-    uint16_t s = seq_++;
-    if (seq_ == 0) seq_ = 1;
-    pkt.push_back(s & 0xFF);
-    pkt.push_back((s >> 8) & 0xFF);
-
-    pkt.push_back(0x00);
-    pkt.push_back(0x80);
-    pkt.push_back(0x00);
-    pkt.push_back(0x00);
-
-    if (payload && payloadLen > 0) {
-        pkt.insert(pkt.end(), payload, payload + payloadLen);
+    View battery;
+    if (pb::getBytes(fields, 11, battery)) readBattery(battery);
+    View storage;
+    if (pb::getBytes(fields, 20, storage)) {
+        info_.cardState = numberField(storage, 1);
+        info_.cardLocation = numberField(storage, 4);
+        info_.freeBytes = numberField(storage, 2);
+        info_.totalBytes = numberField(storage, 3);
+        Serial.printf("[UCD2] Storage state=%d free=%llu total=%llu\n", info_.cardState,
+                      static_cast<unsigned long long>(info_.freeBytes), static_cast<unsigned long long>(info_.totalBytes));
+    }
+    pb::Reader reader(fields);
+    pb::Field field;
+    while (reader.next(field)) {
+        if (field.number == 176 && field.wire == pb::Delimited) {
+            storage = field.bytes;
+            Serial.printf("[UCD2] Storage location=%llu state=%llu free=%llu total=%llu\n",
+                          static_cast<unsigned long long>(numberField(storage, 4)),
+                          static_cast<unsigned long long>(numberField(storage, 1)),
+                          static_cast<unsigned long long>(numberField(storage, 2)),
+                          static_cast<unsigned long long>(numberField(storage, 3)));
+            printPayload("Storage option 176 entry", storage);
+        }
     }
 
-    return sendRaw(pkt.data(), pkt.size(), "CMD SENT");
+    uint64_t value;
+    if (optionNumber(body, fields, 97, value)) info_.wake = value != 0;
+    if (optionNumber(body, fields, 14, value)) info_.mute = value != 0;
+    if (optionNumber(body, fields, 128, value)) info_.grid = value != 0;
 }
 
-bool Insta360BLE::takePhoto() {
-    static const uint8_t kTakePhoto[16] = {
-        0x10, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x03,
-        0x00, 0x02, 0x0C, 0x00, 0x00, 0x80, 0x00, 0x00
-    };
-    return sendRaw(kTakePhoto, sizeof(kTakePhoto), "PHOTO!");
-}
-
-bool Insta360BLE::startVideo() {
-    static const uint8_t kStartVideo[16] = {
-        0x10, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x04,
-        0x00, 0x02, 0x01, 0x00, 0x00, 0x80, 0x00, 0x00
-    };
-    return sendRaw(kStartVideo, sizeof(kStartVideo), "REC START");
-}
-
-bool Insta360BLE::stopVideo() {
-    static const uint8_t kStopVideo[16] = {
-        0x10, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x05,
-        0x00, 0x02, 0x01, 0x00, 0x00, 0x80, 0x00, 0x00
-    };
-    return sendRaw(kStopVideo, sizeof(kStopVideo), "REC STOP");
+bool Insta360BLE::readImageOptions(View body) {
+    if (imageRequestMode_ != mode_) return false;
+    View fields;
+    if (!pb::getBytes(body, 2, fields)) return false;
+    int32_t values[static_cast<uint8_t>(ImageOption::Count)];
+    for (uint8_t index = 0; index < static_cast<uint8_t>(ImageOption::Count); ++index) {
+        const uint16_t field = ImageFields[index];
+        const auto option = static_cast<ImageOption>(index);
+        int32_t value = UnknownValue;
+        uint64_t raw = 0;
+        if (option == ImageOption::Zoom) {
+            if (pb::getFixed64(fields, field, raw)) {
+                double factor;
+                std::memcpy(&factor, &raw, sizeof(factor));
+                if (std::isfinite(factor) && factor >= 0.0 && factor <= 100.0) value = std::lround(factor * 100.0);
+            }
+        } else if (optionNumber(body, fields, field, raw)) {
+            if (option == ImageOption::Ev && raw <= UINT32_MAX) {
+                value = static_cast<int32_t>(raw >> 1) ^ -static_cast<int32_t>(raw & 1);
+            } else if (raw <= INT32_MAX) {
+                value = static_cast<int32_t>(raw);
+            }
+        }
+        values[index] = value;
+        if (value != UnknownValue) Serial.printf("[UCD2] Image opt %u = %ld\n", field, static_cast<long>(value));
+    }
+    std::copy(std::begin(values), std::end(values), std::begin(imageValues_));
+    imageMode_ = mode_;
+    return true;
 }

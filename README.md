@@ -1,26 +1,33 @@
-# InstaStickRemote (M5Stack StickS3)
+# InstaStickRemote
 
-基于 **M5Stack StickS3 (ESP32-S3-PICO-1-N8R8)** 的 Insta360 Ace Pro 3 迷你蓝牙遥控器固件（PlatformIO + `M5Unified` + `NimBLE-Arduino`），完整还原 135×240 竖屏彩屏 UI 与低功耗策略。
+用 M5Stack StickS3 的两颗操作键和 135×240 竖屏控制 Insta360 Ace Pro 3。固件通过 `BE80/BE81/BE82` 使用 UCD2 协议，依据相机固件 `v1.0.161` 的实测记录实现。
 
-## 按键与交互说明
-- **单击正面蓝键 (`BtnA`)**：执行快门（录像启停 / 立即拍照 / 启动 3 秒倒计时自拍）
-- **双击正面蓝键 (`BtnA`)** 或 **单击侧键 (`BtnB`)**：循环切换模式（`VIDEO` 录像 → `PHOTO` 拍照 → `TIMER` 3 秒定时自拍）
-- **长按正面蓝键 1.5s**：进入低功耗关机/休眠（再次按开机键唤醒）
-- **长按侧键 1.2s**：手动重新扫描并连接相机
-- **甩动自拍杆（IMU 体感，可在 `config.h` 开关）**：自动触发 3 秒定时自拍
+## 操作
 
-## 低功耗策略
-- **15 秒无操作自动熄屏**（录像中不熄屏）：关闭 LCD 背光省电，但保持 BLE 蓝牙长连接，按快门 0.1 秒瞬间响应并亮屏。
-- **5 分钟无操作自动关机**：避免放包里漏电。
+| 界面 | A 短按（正面） | B 短按（侧面） | B 长按约 0.8 秒 |
+| --- | --- | --- | --- |
+| 拍摄首页 | 拍照、开始拍摄或启动 3 秒自拍 | 打开模式列表，预选下一种模式 | 菜单 |
+| 列表和设置 | 确认或应用 | 下一项 | 返回 |
+| 连续拍摄中 | 停止拍摄 | — | — |
+| 自拍倒计时 | 取消 | — | — |
+| 离线 | 扫描并重连 | — | 菜单 |
 
-## 编译与烧录（VS Code + PlatformIO）
-1. 用 VS Code 打开 `D:\ESP32Projects\InstaStickRemote`（安装 **PlatformIO IDE** 插件）。
-2. 用 Type-C 数据线将 **M5Stack StickS3** 连上电脑。
-3. 点击底部状态栏的 **Upload (→)** 即可自动拉取 `M5Unified` 和 `NimBLE-Arduino` 依赖并烧录。
-4. 点击 **Serial Monitor**（115200 波特率）可实时查看 BLE 扫描、连接与收发回包日志。
+- **Modes** 可选普通录像、普通拍照、PureVideo、FreeFrame、延时摄影、移动延时、循环录影、慢动作、间隔拍照和星空延时。
+- **Image** 显示当前模式的拍摄参数。普通录像可以调整清晰变焦、变焦倍率、FOV、Active HDR、防抖等级和色彩。EV 的原始值可通过串口写入。
+- **Self-timer** 切换普通拍照的 3 秒自拍。自拍开启时，甩动 Stick 也可触发倒计时。可以在 `include/config.h` 关闭体感触发。
+- **Camera** 包含静音、网格及手动校时。**Info** 显示机型、固件、序列号、相机和 Stick 电量、活跃存储容量。按 A 刷新，全部存储项会输出到串口。
+- **Power** 可重新连接或关闭相机。先连上相机并将 **BT wake-up** 设为 **On**，相机关机后可选择 **Wake camera** 唤醒并回连。Stick 会记住所连接相机的序列号后缀和 BLE 地址。
 
-## 参数微调（`include/config.h`）
-回家用 iOS 版 `Insta360BLELab` 实测完 Ace Pro 3 后，如需调整：
-- `INSTA_WRITE_WITH_RESPONSE`：默认 `true`；若实测需要 `Write Without Response`，改为 `false` 即可。
-- `ENABLE_SHAKE_TRIGGER`：设为 `false` 可关闭甩动自拍功能（跑步防误触）。
-- `SCREEN_OFF_TIMEOUT_MS` / `AUTO_SLEEP_TIMEOUT_MS`：按习惯调整自动熄屏和关机时长。
+Stick 的独立电源键保留硬件电源功能。空闲 15 秒关闭背光，空闲 5 分钟自动关闭 Stick。
+
+## 编译和串口
+
+在项目目录运行 `pio run -e m5stack-sticks3`。烧录可使用 VS Code 的 PlatformIO **Upload** 或 `pio run -e m5stack-sticks3 -t upload`。用 `pio device monitor -b 115200` 打开串口，开启换行后可发送以下指令。
+
+| 串口指令 | 操作 |
+| --- | --- |
+| `info` / `image` | 刷新设备信息 / 读取当前模式的拍摄参数。 |
+| `ev <raw>` | 在普通录像模式写入 EV 原始整数，再查询相机读回值。显示步进需对照机身实测。 |
+| `clock <UTC秒> <时区偏移秒>` | 设置 Stick 的时间源，然后在 Stick 的 **Camera → Sync time** 发给相机。采用中国标准时间时，偏移量为 `28800`。 |
+| `auth` | 查询当前 Stick 标识对应的授权状态。 |
+| `secure` | 诊断 Scheme‑3 能力查询、密钥协商和加密读取机型。 |
