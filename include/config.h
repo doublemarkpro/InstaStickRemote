@@ -17,6 +17,8 @@ static constexpr uint8_t LCD_BRIGHTNESS_LEVELS[] = {28, 60, 110, 180, 12};
 static constexpr uint8_t LCD_BRIGHTNESS_COUNT    = sizeof(LCD_BRIGHTNESS_LEVELS) / sizeof(LCD_BRIGHTNESS_LEVELS[0]);
 static constexpr uint8_t LCD_DEFAULT_BRIGHTNESS_INDEX = 1;
 static constexpr uint8_t LCD_ACTIVE_BRIGHTNESS   = LCD_BRIGHTNESS_LEVELS[LCD_DEFAULT_BRIGHTNESS_INDEX];
+// RGB565, sampled from the StickS3 front button in the product image.
+static constexpr uint16_t LCD_DEFAULT_ACCENT = 0x0BF6;
 
 // ===== Interaction Settings =====
 static constexpr uint32_t BUTTON_HOLD_MS = 800;

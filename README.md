@@ -22,7 +22,7 @@
 
 烧录 **`m5stack-sticks3`** 后，首次启动进入 **UCD2 remote** 主模式，用于拍摄、参数调节与 ORBIT 关机唤醒。**Mini HID** 是配对与亮屏实验入口，由相机从遥控器菜单主动连入 Stick。
 
-1. 在 UCD2 首页停止拍摄，**长按 B** 打开菜单。用 B 选 **BLE Mode**，按 A 进入。
+1. 在 UCD2 首页停止拍摄，**长按 B** 打开菜单，再依次进入 **Settings → BLE Mode**。
 2. 在 **BLE Mode** 页，**短按 B** 切换选中项，**短按 A** 应用，**长按 B** 返回。带 `Now` 的行是当前模式。
 3. 选中另一模式后，Stick 保存选项并重启。下次开机沿用所选模式。要从 Mini HID 切回主模式，在 Mini HID 首页长按 B，再选 **UCD2**。
 
@@ -40,10 +40,11 @@
 
 - **Modes** 可选普通录像、普通拍照、PureVideo、FreeFrame、延时摄影、移动延时、循环录影、慢动作、间隔拍照和星空延时。
 - **Image** 显示当前模式的拍摄参数。普通录像可以调整清晰变焦、变焦倍率、FOV、Active HDR、防抖等级和色彩。EV 的原始值可通过串口写入。
-- **Self-timer** 切换普通拍照的 3 秒自拍。自拍开启时，甩动 Stick 也可触发倒计时。可以在 `include/config.h` 关闭体感触发。
 - **Camera** 包含静音、网格及手动校时。**Info** 显示机型、固件、序列号、相机和 Stick 电量、活跃存储容量。按 A 刷新，全部存储项会输出到串口。
-- **Bright** 用 A 在 `Low`、`Med`、`High`、`Max`、`Min` 间循环。`Min` 是最暗档，亮度会随重启保留。
-- **Power** 可重新连接或关闭相机。先连上相机并将 **BT wake** 设为 **On**，相机关机后可选择 **Wake cam** 唤醒并回连。Stick 会记住所连接相机的序列号后缀和 BLE 地址。
+- **Power** 可重新连接或关闭相机。先连上相机并将 **BT wake** 设为 **On**，相机关机后可选择 **Wake** 唤醒并回连。Stick 会记住所连接相机的序列号后缀和 BLE 地址。
+- **Settings → Timer** 切换普通拍照的 3 秒自拍。自拍开启时，甩动 Stick 也可触发倒计时。可以在 `include/config.h` 关闭体感触发。
+- **Settings → Bright** 用 A 在 `Low`、`Med`、`High`、`Max`、`Min` 间循环。`Min` 是最暗档，亮度会随重启保留。
+- **Settings → Color** 可调界面强调色。短按 B 选择 RGB 通道，短按 A 微调，长按 A 快速跳档。选 **Reset** 后按 A 恢复默认蓝色。顶部色块显示当前 RGB565 色值对应的十六进制颜色，改动即时生效并自动保存。
 
 Stick 的独立电源键保留硬件电源功能。空闲 30 秒关闭背光，空闲 5 分钟自动关闭 Stick。
 
@@ -55,9 +56,13 @@ Stick 的独立电源键保留硬件电源功能。空闲 30 秒关闭背光，�
 
 这些 **135×240** 画面直接由当前固件的 `RemoteUI` 绘图代码渲染。相机连接、电量、存储和计时使用测试值。扫描和 ORBIT 唤醒时，亮线沿图标外侧的圆角矩形边框循环。
 
-| 主菜单的 BLE Mode | 选择 Mini HID | Mini HID 广播中 | HID 亮屏准备就绪 |
-| --- | --- | --- | --- |
-| ![主菜单的 BLE Mode](docs/screens/ble-profile-menu.png) | ![BLE 模式选择](docs/screens/ble-profiles.png) | ![Mini HID 正在广播](docs/screens/mini-advertising.png) | ![Mini HID 已具备亮屏测试条件](docs/screens/mini-subscribed.png) |
+| 主菜单 | Settings | 自定义颜色 |
+| --- | --- | --- |
+| ![主菜单](docs/screens/main-menu.png) | ![设置菜单](docs/screens/ble-profile-menu.png) | ![颜色编辑器](docs/screens/accent-color.png) |
+
+| 选择 Mini HID | Mini HID 广播中 | HID 亮屏准备就绪 |
+| --- | --- | --- |
+| ![BLE 模式选择](docs/screens/ble-profiles.png) | ![Mini HID 正在广播](docs/screens/mini-advertising.png) | ![Mini HID 已具备亮屏测试条件](docs/screens/mini-subscribed.png) |
 
 在 Mini HID 首页长按 B 后，会回到 [BLE Mode 模式页](docs/screens/mini-return.png)。选择 **UCD2** 并按 A，即可重启回到主模式。
 
@@ -85,12 +90,12 @@ Stick 的独立电源键保留硬件电源功能。空闲 30 秒关闭背光，�
 
 1. **操作和排版**。确认正面 A、侧面 B 和长按返回，检查 135×240 屏幕回显的模式、参数与设备信息。
 2. **拍摄和落盘**。普通录像期间核对计时与红点。停录后观察等待动效及 `SAVED` 对勾，再核对相册。普通拍照也检查一次。
-3. **远程关机与开机回连**。先在相机开启蓝牙唤醒。用 Stick 的 `Power off` 关机，再选 `Wake cam`。核对广播、扫描、连接、同步以及回连后是否能拍摄。准备一次相机不响应的测试，观察超时是否回到离线页。
+3. **远程关机与开机回连**。先在相机开启蓝牙唤醒。用 Stick 的 `Power off` 关机，再选 `Wake`。核对广播、扫描、连接、同步以及回连后是否能拍摄。准备一次相机不响应的测试，观察超时是否回到离线页。
 4. **模式切换和记忆**。用菜单切换两次，观察重启是否进入所选模式。断电再开机核对模式记忆，切回 UCD2 后检查原来保存的相机能否回连。
 
 ## Mini HID 配对与亮屏实验
 
-在 **BLE Mode** 中选 **Mini HID**。重启后 Stick 广播 **Insta360 Mini Remote** 约 120 秒。在相机的遥控器菜单搜索并连接。未连接时短按 B 可重新发起广播。
+在 **Settings → BLE Mode** 中选 **Mini HID**。重启后 Stick 广播 **Insta360 Mini Remote** 约 120 秒。在相机的遥控器菜单搜索并连接。未连接时短按 B 可重新发起广播。
 
 串口（115200）分别记录连入、安全请求、加密与绑定、Report Map（`2A4B`）读取和 CCCD。屏幕显示 **BLE BOND / Paired** 和 **WAKE METHOD / HID** 后，让相机自动熄屏，短按正面 A 一次，观察机身屏幕和相册。A 发送标准 HID `System Wake Up` 候选的按下与释放。该报告和 PnP ID 均为实验值，Ace Pro 3 的绑定及亮屏效果待实机验证。
 

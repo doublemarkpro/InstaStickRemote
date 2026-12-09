@@ -34,7 +34,6 @@ constexpr uint16_t Border     = 0x3A8D;
 constexpr uint16_t White      = 0xFFFF;
 constexpr uint16_t Muted      = 0xBE7C;
 constexpr uint16_t Disabled   = 0x84B4;
-constexpr uint16_t StickBlue  = 0x4C7D;  // RGB565 match for the photographed StickS3 front button.
 constexpr uint16_t Teal       = 0x5FB6;
 constexpr uint16_t Red        = 0xFB6E;
 constexpr uint16_t Amber      = 0xFE09;
@@ -69,6 +68,22 @@ uint16_t tintPixel(uint16_t color, uint16_t background, int level) {
         return ((fg * level + bg * (15 - level) + 7) / 15) << shift;
     };
     return mix(11, 31) | mix(5, 63) | mix(0, 31);
+}
+
+float luminance(uint16_t color) {
+    const lgfx::rgb565_t rgb(color);
+    const auto linear = [](uint8_t level) {
+        const float channel = level / 255.0f;
+        return channel <= 0.04045f ? channel / 12.92f : std::pow((channel + 0.055f) / 1.055f, 2.4f);
+    };
+    return 0.2126f * linear(rgb.R8()) + 0.7152f * linear(rgb.G8()) + 0.0722f * linear(rgb.B8());
+}
+
+String accentHex(uint16_t color) {
+    const lgfx::rgb565_t rgb(color);
+    char hex[8];
+    snprintf(hex, sizeof(hex), "#%02X%02X%02X", unsigned(rgb.R8()), unsigned(rgb.G8()), unsigned(rgb.B8()));
+    return String(hex);
 }
 
 struct OutlinePoint {
@@ -201,6 +216,22 @@ void RemoteUI::begin() {
         fontBody_.loadFont(&fontDataBody_) &&
         fontHeading_.loadFont(&fontDataHeading_) &&
         fontTimer_.loadFont(&fontDataTimer_);
+    setAccent(LCD_DEFAULT_ACCENT);
+}
+
+void RemoteUI::setAccent(uint16_t color) {
+    accentColor_ = color;
+    const float light = luminance(color);
+    const float darkContrast = (light + 0.05f) / (luminance(Background) + 0.05f);
+    const float whiteContrast = 1.05f / (light + 0.05f);
+    selectedInk_ = darkContrast >= whiteContrast ? Background : White;
+
+    // Keep small text and icons readable on the dark surfaces with any accent.
+    const float minInkLight = 4.5f * (luminance(SurfaceHi) + 0.05f) - 0.05f;
+    accentInk_ = color;
+    for (int level = 1; level <= 15 && luminance(accentInk_) < minInkLight; ++level) {
+        accentInk_ = tintPixel(White, color, level);
+    }
 }
 
 void RemoteUI::syncLink(CameraLink link, uint32_t now) {
@@ -292,9 +323,9 @@ void RemoteUI::homeCameraDetail(const Insta360BLE& camera) {
     if (info.totalBytes) {
         const char* location = info.cardLocation == 2 ? "INTERNAL STORAGE" :
                                info.cardLocation == 3 ? "SD STORAGE" : "STORAGE";
-        homeDetail(location, String(info.freeBytes / BytesPerGB, 1) + " GB free", StickBlue);
+        homeDetail(location, String(info.freeBytes / BytesPerGB, 1) + " GB free", accentInk_);
     } else {
-        homeDetail("CAMERA", camera.deviceLabel(), StickBlue);
+        homeDetail("CAMERA", camera.deviceLabel(), accentInk_);
     }
 }
 
@@ -333,6 +364,7 @@ bool RemoteUI::animated(const RemoteUIState& state, const Insta360BLE& camera, u
 }
 
 void RemoteUI::draw(const RemoteUIState& state, const Insta360BLE& camera, uint32_t now) {
+    if (state.accentColor != accentColor_) setAccent(state.accentColor);
     now_ = now;
     syncLink(camera.link(), now);
     canvas_.fillSprite(Background);
@@ -341,6 +373,7 @@ void RemoteUI::draw(const RemoteUIState& state, const Insta360BLE& camera, uint3
     else if (state.page == RemotePage::Info) drawTelemetry(state, camera, 4);
 
     if (state.page == RemotePage::Profiles) drawProfiles(state);
+    else if (state.page == RemotePage::Color) drawColor(state);
     else if (state.page == RemotePage::ConfirmOff) drawConfirmOff(camera);
     else if (state.page == RemotePage::Home && state.profile == RemoteProfile::MiniHid) drawMiniHid(state);
     else if (state.page == RemotePage::Home) drawHome(state, camera);
@@ -389,7 +422,7 @@ void RemoteUI::drawLink(const RemoteUIState& state, const Insta360BLE& camera) {
             break;
     }
 
-    const uint16_t accent = ready ? Teal : (link == CameraLink::Offline && !retrying ? Amber : StickBlue);
+    const uint16_t accent = ready ? Teal : (link == CameraLink::Offline && !retrying ? Amber : accentInk_);
     const bool tracing = link == CameraLink::Scanning || link == CameraLink::Waking;
     const bool spinning = link == CameraLink::Connecting || link == CameraLink::Syncing;
     activityCard("CAMERA LINK", title, icon, accent, spinning);
@@ -442,32 +475,32 @@ void RemoteUI::drawHome(const RemoteUIState& state, const Insta360BLE& camera) {
         else if (off) icon = Power;
         else if (work == CameraWork::Photo) icon = Photo;
         else if (work == CameraWork::Switching) icon = SwitchMode;
-        activityCard(off ? "CAMERA POWER" : "CAPTURE", workText(work), icon, off ? Red : StickBlue, true);
-        if (mode && !off) homeDetail("MODE", mode->label, StickBlue);
-        else homeDetail("CAMERA", camera.deviceLabel(), off ? Red : StickBlue);
+        activityCard(off ? "CAMERA POWER" : "CAPTURE", workText(work), icon, off ? Red : accentInk_, true);
+        if (mode && !off) homeDetail("MODE", mode->label, accentInk_);
+        else homeDetail("CAMERA", camera.deviceLabel(), off ? Red : accentInk_);
     } else if (camera.continuousCapture()) {
         drawCapture(camera);
     } else if (state.countdown) {
-        homePanel("SELF-TIMER", StickBlue);
+        homePanel("SELF-TIMER", accentInk_);
         text(String(state.countdown), Center, MainValueY, White, 7, true, PanelWidth - 12);
         heading("Photo", MainTitleY, White);
         homeCameraDetail(camera);
     } else if (recentSave(camera, now_)) {
         drawSaved(camera.lastSave());
     } else if (camera.capturing()) {
-        activityCard("CAPTURE", "Taking photo", Photo, StickBlue, true);
+        activityCard("CAPTURE", "Taking photo", Photo, accentInk_, true);
         homeCameraDetail(camera);
     } else if (now_ - linkAt_ < LinkedMs) {
         drawLink(state, camera);
     } else if (!mode || !camera.captureKnown()) {
-        activityCard("CAMERA STATUS", !mode ? "Unknown mode" : "Syncing", Info, StickBlue);
+        activityCard("CAMERA STATUS", !mode ? "Unknown mode" : "Syncing", Info, accentInk_);
         if (*feedback) homeDetail("STATUS", feedback, Amber);
-        else homeDetail("CAMERA", camera.deviceLabel(), StickBlue);
+        else homeDetail("CAMERA", camera.deviceLabel(), accentInk_);
     } else {
         const bool timer = camera.mode() == CameraMode::Photo && state.selfTimer;
         activityCard(timer ? "SELF-TIMER READY" : "READY", mode->label, mode->option == 40 ? Photo : Video, Teal);
         if (hasActiveNotice(state, now_)) homeDetail("STATUS", state.notice, Amber);
-        else if (*feedback) homeDetail("STATUS", feedback, StickBlue);
+        else if (*feedback) homeDetail("STATUS", feedback, accentInk_);
         else if (timer) homeDetail("PHOTO DELAY", "3 seconds", Teal);
         else homeCameraDetail(camera);
     }
@@ -475,13 +508,13 @@ void RemoteUI::drawHome(const RemoteUIState& state, const Insta360BLE& camera) {
 
 void RemoteUI::row(int y, const char* label, const String& value, bool selected, uint8_t icon, bool disabled) {
     const bool highlighted = selected && !disabled;
-    const uint16_t bg = highlighted ? StickBlue : Surface;
-    const uint16_t fg = highlighted ? Background : (disabled ? Disabled : White);
-    const uint16_t ic = highlighted ? Background : (disabled ? Disabled : StickBlue);
+    const uint16_t bg = highlighted ? accentColor_ : Surface;
+    const uint16_t fg = highlighted ? selectedInk_ : (disabled ? Disabled : White);
+    const uint16_t ic = highlighted ? selectedInk_ : (disabled ? Disabled : accentInk_);
     constexpr int Right = PanelX + PanelWidth - 5;
     const int centerY = y + RowHeight / 2;
     canvas_.fillSmoothRoundRect(PanelX, y, PanelWidth, RowHeight, 4, bg);
-    if (selected && disabled) canvas_.drawRoundRect(PanelX, y, PanelWidth, RowHeight, 4, StickBlue);
+    if (selected) canvas_.drawRoundRect(PanelX, y, PanelWidth, RowHeight, 4, accentInk_);
     blitIcon(canvas_, icon, 18, centerY, SmallIconSize, ic, bg);
 
     const int x = icon == Blank ? 11 : 32;
@@ -512,6 +545,19 @@ void RemoteUI::drawProfiles(const RemoteUIState& state) {
     status(showNotice ? state.notice : "Switching reboots", showNotice ? Amber : White);
 }
 
+void RemoteUI::drawColor(const RemoteUIState& state) {
+    text("Color", 6, MenuTitleY, White, 3);
+    canvas_.fillSmoothRoundRect(PanelX, ListY, PanelWidth, RowHeight, 4, accentColor_);
+    canvas_.drawRoundRect(PanelX, ListY, PanelWidth, RowHeight, 4, accentInk_);
+    heading(accentHex(accentColor_), ListY + RowHeight / 2, selectedInk_);
+
+    const lgfx::rgb565_t color(accentColor_);
+    row(ListY + RowStep, "Red", String(color.R8()), state.cursor == RedColorIndex, Blank);
+    row(ListY + RowStep * 2, "Green", String(color.G8()), state.cursor == GreenColorIndex, Blank);
+    row(ListY + RowStep * 3, "Blue", String(color.B8()), state.cursor == BlueColorIndex, Blank);
+    row(ListY + RowStep * 4, "Reset", "", state.cursor == ResetColorIndex, Blank);
+}
+
 void RemoteUI::drawMiniHid(const RemoteUIState& state) {
     const auto& hid = state.hid;
     const bool hidReady = hid.secure && hid.subscribed;
@@ -519,8 +565,8 @@ void RemoteUI::drawMiniHid(const RemoteUIState& state) {
     const char* detailLabel = "LINK STATUS";
     const char* detail = "";
     if (hid.waking) {
-        activityCard("MINI HID", "Waking", Wake, StickBlue);
-        drawIconOutline(canvas_, now_, StickBlue);
+        activityCard("MINI HID", "Waking", Wake, accentInk_);
+        drawIconOutline(canvas_, now_, accentInk_);
         detailLabel = "ORBIT WAKE";
         detail = "Sending signal";
     } else if (hid.linked) {
@@ -528,14 +574,14 @@ void RemoteUI::drawMiniHid(const RemoteUIState& state) {
         detailLabel = canWake ? "WAKE METHOD" : "LINK STATUS";
         detail = canWake ? (hidReady ? "HID" : "ORBIT") : "Connect via UCD2";
     } else if (hid.advertising) {
-        activityCard("MINI HID", "Advertising", Bluetooth, StickBlue, true);
+        activityCard("MINI HID", "Advertising", Bluetooth, accentInk_, true);
         detail = "Pair on camera";
     } else {
         activityCard("MINI HID", hid.available ? "Offline" : "BLE error", Bluetooth, Amber);
         detail = hid.available ? (hid.orbitAvailable ? "Ready to wake" : "Connect via UCD2") : "BLE unavailable";
     }
     const bool showNotice = hasActiveNotice(state, now_);
-    homeDetail(showNotice ? "STATUS" : detailLabel, showNotice ? state.notice : detail, showNotice ? Amber : StickBlue);
+    homeDetail(showNotice ? "STATUS" : detailLabel, showNotice ? state.notice : detail, showNotice ? Amber : accentInk_);
 }
 
 void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
@@ -545,6 +591,7 @@ void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
     switch (state.page) {
         case RemotePage::Modes: title = "Modes"; count = CameraModeCount; break;
         case RemotePage::Menu: title = "Menu"; count = MainMenuCount; break;
+        case RemotePage::Settings: title = "Settings"; count = SettingsCount; break;
         case RemotePage::Image: title = "Image"; count = static_cast<uint8_t>(ImageOption::Count); break;
         case RemotePage::EditImage: title = imageControl(state.edit).label; count = imageControl(state.edit).count; break;
         case RemotePage::Camera: title = "Camera"; count = 3; break;
@@ -577,16 +624,24 @@ void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
                 break;
             case RemotePage::Menu: {
                 static const char* labels[MainMenuCount] = {
-                    "Modes", "Image", "Timer", "Camera", "Power", "Info", "Bright", "BLE Mode"
+                    "Modes", "Image", "Camera", "Power", "Info", "Settings"
                 };
                 static const uint8_t icons[MainMenuCount] = {
-                    Modes, Settings, Timer, Photo, Power, Info, Sun, Bluetooth
+                    Modes, Settings, Photo, Power, Info, Settings
                 };
                 label = labels[i];
                 icon = icons[i];
                 if (i == ModesMenuIndex || i == ImageMenuIndex || i == CameraMenuIndex) disabled = !camera.ready();
-                if (i == TimerMenuIndex) value = state.selfTimer ? "3s" : "Off";
-                else if (i == BrightnessMenuIndex) value = brightnessLabel(state.brightnessIndex);
+                break;
+            }
+            case RemotePage::Settings: {
+                static const char* labels[SettingsCount] = {"Timer", "Bright", "BLE Mode", "Color"};
+                static const uint8_t icons[SettingsCount] = {Timer, Sun, Bluetooth, Grid};
+                label = labels[i];
+                icon = icons[i];
+                if (i == TimerSettingIndex) value = state.selfTimer ? "3s" : "Off";
+                else if (i == BrightnessSettingIndex) value = brightnessLabel(state.brightnessIndex);
+                else if (i == ColorSettingIndex) value = accentHex(accentColor_);
                 break;
             }
             case RemotePage::Image:
@@ -611,7 +666,7 @@ void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
                 if (offlinePower) {
                     if (i == 0) {
                         const bool saved = camera.hasSavedCamera();
-                        label = saved ? "Wake cam" : "Link";
+                        label = saved ? "Wake" : "Link";
                         icon = saved ? Wake : Link;
                     } else if (i == 1) {
                         label = "Scan";
@@ -636,7 +691,7 @@ void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
     const bool showNotice = hasActiveNotice(state, now_);
     const char* feedback = camera.feedback();
     if (showNotice || *feedback) {
-        text(showNotice ? state.notice : feedback, Center, Height - 8, showNotice ? Amber : StickBlue, 1, true, PanelWidth);
+        text(showNotice ? state.notice : feedback, Center, Height - 8, showNotice ? Amber : accentInk_, 1, true, PanelWidth);
     }
 }
 
@@ -647,7 +702,7 @@ void RemoteUI::drawInfo(const Insta360BLE& camera) {
     if (!ready) text("Offline", 89, 60, Amber, 1);
 
     canvas_.fillSmoothRoundRect(PanelX, 75, PanelWidth, 58, 4, Surface);
-    blitIcon(canvas_, Storage, 19, 104, SmallIconSize, info.totalBytes ? StickBlue : Disabled, Surface);
+    blitIcon(canvas_, Storage, 19, 104, SmallIconSize, info.totalBytes ? accentInk_ : Disabled, Surface);
     if (info.totalBytes) {
         const char* storage = info.cardLocation == 2 ? "INT" : (info.cardLocation == 3 ? "SD" : "MEM");
         text(String(info.freeBytes / BytesPerGB, 1) + " GB free", 32, 95, White, 2, false, 92);

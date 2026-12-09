@@ -30,14 +30,13 @@ uint8_t activeBrightness() {
     return LCD_BRIGHTNESS_LEVELS[index];
 }
 
-uint8_t loadBrightnessIndex() {
+void loadUiSettings() {
     Preferences settings;
-    if (settings.begin("stick-ui", true)) {
-        const uint8_t saved = settings.getUChar("bright", LCD_DEFAULT_BRIGHTNESS_INDEX);
-        settings.end();
-        if (saved < LCD_BRIGHTNESS_COUNT) return saved;
-    }
-    return LCD_DEFAULT_BRIGHTNESS_INDEX;
+    if (!settings.begin("stick-ui", true)) return;
+    const uint8_t brightness = settings.getUChar("bright", LCD_DEFAULT_BRIGHTNESS_INDEX);
+    if (brightness < LCD_BRIGHTNESS_COUNT) ui.brightnessIndex = brightness;
+    ui.accentColor = settings.getUShort("accent", LCD_DEFAULT_ACCENT);
+    settings.end();
 }
 
 void cycleBrightness() {
@@ -46,6 +45,24 @@ void cycleBrightness() {
     Preferences settings;
     if (settings.begin("stick-ui", false)) {
         settings.putUChar("bright", ui.brightnessIndex);
+        settings.end();
+    }
+    forceRedraw = true;
+}
+
+void adjustAccent(uint8_t step) {
+    lgfx::rgb565_t color(ui.accentColor);
+    switch (ui.cursor) {
+        case RedColorIndex: color.r5 = (color.r5 + step) & 31; break;
+        case GreenColorIndex: color.g6 = (color.g6 + step) & 63; break;
+        case BlueColorIndex: color.b5 = (color.b5 + step) & 31; break;
+        case ResetColorIndex: color = LCD_DEFAULT_ACCENT; break;
+    }
+    if (color.raw == ui.accentColor) return;
+    ui.accentColor = color.raw;
+    Preferences settings;
+    if (settings.begin("stick-ui", false)) {
+        settings.putUShort("accent", ui.accentColor);
         settings.end();
     }
     forceRedraw = true;
@@ -83,7 +100,7 @@ void openProfiles() {
 
 void closeProfiles() {
     if (ui.profile == RemoteProfile::MiniHid) openPage(RemotePage::Home);
-    else openPage(RemotePage::Menu, ProfileMenuIndex);
+    else openPage(RemotePage::Settings, ProfileSettingIndex);
 }
 
 void openConfirmOff(RemotePage returnPage) {
@@ -177,10 +194,6 @@ void selectMenu() {
                 notice("Cam offline");
             }
             break;
-        case TimerMenuIndex:
-            ui.selfTimer = !ui.selfTimer;
-            forceRedraw = true;
-            break;
         case CameraMenuIndex:
             if (camera.ready()) {
                 openPage(RemotePage::Camera);
@@ -196,11 +209,26 @@ void selectMenu() {
             openPage(RemotePage::Info);
             camera.refreshInfo();
             break;
-        case BrightnessMenuIndex:
+        case SettingsMenuIndex:
+            openPage(RemotePage::Settings);
+            break;
+    }
+}
+
+void selectSetting() {
+    switch (ui.cursor) {
+        case TimerSettingIndex:
+            ui.selfTimer = !ui.selfTimer;
+            forceRedraw = true;
+            break;
+        case BrightnessSettingIndex:
             cycleBrightness();
             break;
-        case ProfileMenuIndex:
+        case ProfileSettingIndex:
             openProfiles();
+            break;
+        case ColorSettingIndex:
+            openPage(RemotePage::Color);
             break;
     }
 }
@@ -292,6 +320,12 @@ void buttonA() {
         case RemotePage::Menu:
             selectMenu();
             break;
+        case RemotePage::Settings:
+            selectSetting();
+            break;
+        case RemotePage::Color:
+            adjustAccent(1);
+            break;
         case RemotePage::Image:
             selectImage();
             break;
@@ -326,7 +360,9 @@ void buttonA() {
 
 void holdA() {
     if (ui.profile != RemoteProfile::Ucd2) return;
-    if (ui.page == RemotePage::Home && cameraIdle() && !ui.countdown) {
+    if (ui.page == RemotePage::Color) {
+        adjustAccent(8);
+    } else if (ui.page == RemotePage::Home && cameraIdle() && !ui.countdown) {
         openConfirmOff(RemotePage::Home);
     }
 }
@@ -348,6 +384,8 @@ void buttonB() {
             return;
         case RemotePage::Modes: count = CameraModeCount; break;
         case RemotePage::Menu: count = MainMenuCount; break;
+        case RemotePage::Settings: count = SettingsCount; break;
+        case RemotePage::Color: count = ColorCount; break;
         case RemotePage::Image: count = static_cast<uint8_t>(ImageOption::Count); break;
         case RemotePage::EditImage: count = imageControl(ui.edit).count; break;
         case RemotePage::Camera: count = 3; break;
@@ -370,6 +408,8 @@ void holdB() {
             break;
         case RemotePage::Modes: openPage(RemotePage::Menu, ModesMenuIndex); break;
         case RemotePage::Menu: openPage(RemotePage::Home); break;
+        case RemotePage::Settings: openPage(RemotePage::Menu, SettingsMenuIndex); break;
+        case RemotePage::Color: openPage(RemotePage::Settings, ColorSettingIndex); break;
         case RemotePage::Image: openPage(RemotePage::Menu, ImageMenuIndex); break;
         case RemotePage::EditImage: openPage(RemotePage::Image, static_cast<uint8_t>(ui.edit)); break;
         case RemotePage::Camera: openPage(RemotePage::Menu, CameraMenuIndex); break;
@@ -537,7 +577,7 @@ void setup() {
     auto cfg = M5.config();
     M5.begin(cfg);
     Serial.begin(115200);
-    ui.brightnessIndex = loadBrightnessIndex();
+    loadUiSettings();
     M5.Display.setBrightness(activeBrightness());
     screen.begin();
     ui.profile = loadProfile();

@@ -5,18 +5,28 @@
 #include "insta360_ble.h"
 #include "mini_hid_probe.h"
 
-enum class RemotePage : uint8_t { Home, Modes, Menu, Image, EditImage, Camera, Power, ConfirmOff, Info, Profiles };
+enum class RemotePage : uint8_t { Home, Modes, Menu, Image, EditImage, Camera, Power, ConfirmOff, Info, Settings, Color, Profiles };
 enum class RemoteProfile : uint8_t { Ucd2, MiniHid, Count };
 
 constexpr uint8_t ModesMenuIndex      = 0;
 constexpr uint8_t ImageMenuIndex      = 1;
-constexpr uint8_t TimerMenuIndex      = 2;
-constexpr uint8_t CameraMenuIndex     = 3;
-constexpr uint8_t PowerMenuIndex      = 4;
-constexpr uint8_t InfoMenuIndex       = 5;
-constexpr uint8_t BrightnessMenuIndex = 6;
-constexpr uint8_t ProfileMenuIndex    = 7;
-constexpr uint8_t MainMenuCount       = ProfileMenuIndex + 1;
+constexpr uint8_t CameraMenuIndex   = 2;
+constexpr uint8_t PowerMenuIndex    = 3;
+constexpr uint8_t InfoMenuIndex     = 4;
+constexpr uint8_t SettingsMenuIndex = 5;
+constexpr uint8_t MainMenuCount     = SettingsMenuIndex + 1;
+
+constexpr uint8_t TimerSettingIndex      = 0;
+constexpr uint8_t BrightnessSettingIndex = 1;
+constexpr uint8_t ProfileSettingIndex    = 2;
+constexpr uint8_t ColorSettingIndex      = 3;
+constexpr uint8_t SettingsCount          = ColorSettingIndex + 1;
+
+constexpr uint8_t RedColorIndex   = 0;
+constexpr uint8_t GreenColorIndex = 1;
+constexpr uint8_t BlueColorIndex  = 2;
+constexpr uint8_t ResetColorIndex = 3;
+constexpr uint8_t ColorCount      = ResetColorIndex + 1;
 
 struct RemoteUIState {
     RemotePage page = RemotePage::Home;
@@ -28,6 +38,7 @@ struct RemoteUIState {
     bool selfTimer = false;
     bool clockReady = false;
     uint8_t brightnessIndex = LCD_DEFAULT_BRIGHTNESS_INDEX;
+    uint16_t accentColor = LCD_DEFAULT_ACCENT;
     RemoteProfile profile = RemoteProfile::Ucd2;
     mini_hid::Status hid;
     const char* notice = "";
@@ -64,6 +75,8 @@ private:
     void drawCapture(const Insta360BLE& camera);
     void drawSaved(const CameraSave& saved);
     void drawProfiles(const RemoteUIState& state);
+    void drawColor(const RemoteUIState& state);
+    void setAccent(uint16_t color);
     void drawMiniHid(const RemoteUIState& state);
     const lgfx::IFont* pickFont(int font) const;
     void text(const String& value, int x, int y, uint16_t color, int font = 2, bool centered = false,
@@ -86,6 +99,9 @@ private:
     lgfx::VLWfont fontHeading_;
     lgfx::VLWfont fontTimer_;
     bool fontsLoaded_ = false;
+    uint16_t accentColor_ = LCD_DEFAULT_ACCENT;
+    uint16_t accentInk_ = LCD_DEFAULT_ACCENT;
+    uint16_t selectedInk_ = 0xFFFF;
     CameraLink shownLink_ = CameraLink::Offline;
     uint32_t linkAt_ = 0;
     uint32_t now_ = 0;
