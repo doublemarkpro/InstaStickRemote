@@ -4,7 +4,7 @@
 
 ## Windows 一键烧录
 
-[下载 StickS3 一键烧录 ZIP](firmware/StickS3-Flasher-Windows-x64-iPhone-OTA.zip)。适用于 Windows 10 / 11 x64，可离线烧录，无需安装 Python、PlatformIO 或编译固件。包内包含支持 iPhone 蓝牙升级的双模式固件和首次烧录所需的启动组件。
+[下载旧版 StickS3 一键烧录 ZIP](firmware/StickS3-Flasher-Windows-x64-iPhone-OTA.zip)。适用于 Windows 10 / 11 x64，可离线烧录，无需安装 Python、PlatformIO 或编译固件。包内包含支持 iPhone 蓝牙升级的双模式固件和首次烧录所需的启动组件。本文截图中的新版界面请用 [PlatformIO 编译并烧录](#编译和串口)。
 
 1. **解压整个 ZIP**，用 USB 数据线连接 M5Stack StickS3。
 2. 双击 `StickS3Flasher.exe`。只有一个 Espressif USB 串口时会自动选中。有多个设备时，选择 StickS3 对应的串口。
@@ -14,59 +14,60 @@
 
 工具在写入前核对镜像哈希、ESP32-S3 型号和 8 MB 闪存，依次写入启动器、分区表、OTA 启动数据和应用。刷写本项目分区布局的旧固件时保留 NVS 设置。
 
-## iPhone 蓝牙升级
+## iPhone 蓝牙升级（旧版固件）
 
-先用 [支持 OTA 的 Windows 烧录包](firmware/StickS3-Flasher-Windows-x64-iPhone-OTA.zip) 或 PlatformIO 通过 USB 刷入当前固件。之后可以在遥控器的 **BLE Profile → iPhone Update** 中启动蓝牙升级，用 iPhone 发送应用镜像，校验通过后按 Stick 正面 A 安装。 [iPhone App、IPA 构建和真机步骤](https://github.com/doublemarkpro/iOSESPUpdater)
+先用 [支持 OTA 的旧版 Windows 烧录包](firmware/StickS3-Flasher-Windows-x64-iPhone-OTA.zip) 通过 USB 刷入旧版固件。之后可以在旧版遥控器的 **BLE Profile → iPhone Update** 中启动蓝牙升级，用 iPhone 发送应用镜像，校验通过后按 Stick 正面 A 安装。 [iPhone App、IPA 构建和真机步骤](https://github.com/doublemarkpro/iOSESPUpdater)
 
 ## 一次烧录，两种 BLE 模式
 
 烧录 **`m5stack-sticks3`** 后，首次启动进入 **UCD2 remote** 主模式，用于拍摄、参数调节与 ORBIT 关机唤醒。**Mini HID** 是配对与亮屏实验入口，由相机从遥控器菜单主动连入 Stick。
 
-1. 在 UCD2 首页停止拍摄，**长按 B** 打开菜单。用 B 选 **BLE Profile**，按 A 进入。
-2. 在 **BLE PROFILE** 页，**短按 B** 切换选中项，**短按 A** 应用，**长按 B** 返回。带 `NOW` 的行是当前模式。
-3. 选中另一模式后，Stick 保存选项并重启。下次开机沿用所选模式。要从 Mini HID 切回主模式，在 Mini HID 首页长按 B，再选 **UCD2 remote**。
+1. 在 UCD2 首页停止拍摄，**长按 B** 打开菜单。用 B 选 **BLE Mode**，按 A 进入。
+2. 在 **BLE Mode** 页，**短按 B** 切换选中项，**短按 A** 应用，**长按 B** 返回。带 `Now` 的行是当前模式。
+3. 选中另一模式后，Stick 保存选项并重启。下次开机沿用所选模式。要从 Mini HID 切回主模式，在 Mini HID 首页长按 B，再选 **UCD2**。
 
 ## 操作
 
 | 界面 | A 短按（正面） | B 短按（侧面） | B 长按约 0.8 秒 |
 | --- | --- | --- | --- |
-| 拍摄首页 | 拍照、开始拍摄或启动 3 秒自拍 | 打开模式列表，预选下一种模式 | 菜单 |
+| 拍摄首页 | 拍照、开始拍摄或启动 3 秒自拍 | 在普通拍照和普通录像间切换 | 菜单 |
 | 列表和设置 | 确认或应用 | 下一项 | 返回 |
 | 连续拍摄中 | 停止拍摄 | — | — |
 | 自拍倒计时 | 取消 | — | — |
-| 离线 | 扫描并重连 | — | 菜单 |
-| BLE Profile | 应用选中模式 | 下一种模式 | 返回 |
-| Mini HID 首页 | 已绑定并订阅时发送亮屏候选 | 未连接时启动广播 | BLE Profile |
+| 离线 | 有已记忆相机时尝试唤醒，否则直接扫描 | 直接扫描 | 菜单 |
+| BLE Mode | 应用选中模式 | 下一种模式 | 返回 |
+| Mini HID 首页 | 已绑定并订阅时发送亮屏候选，支持用已记忆目标尝试 ORBIT 唤醒 | 未连接时启动广播 | BLE Mode |
 
 - **Modes** 可选普通录像、普通拍照、PureVideo、FreeFrame、延时摄影、移动延时、循环录影、慢动作、间隔拍照和星空延时。
 - **Image** 显示当前模式的拍摄参数。普通录像可以调整清晰变焦、变焦倍率、FOV、Active HDR、防抖等级和色彩。EV 的原始值可通过串口写入。
 - **Self-timer** 切换普通拍照的 3 秒自拍。自拍开启时，甩动 Stick 也可触发倒计时。可以在 `include/config.h` 关闭体感触发。
 - **Camera** 包含静音、网格及手动校时。**Info** 显示机型、固件、序列号、相机和 Stick 电量、活跃存储容量。按 A 刷新，全部存储项会输出到串口。
-- **Power** 可重新连接或关闭相机。先连上相机并将 **BT wake-up** 设为 **On**，相机关机后可选择 **Wake camera** 唤醒并回连。Stick 会记住所连接相机的序列号后缀和 BLE 地址。
+- **Bright** 用 A 在 `Low`、`Med`、`High`、`Max`、`Min` 间循环。`Min` 是最暗档，亮度会随重启保留。
+- **Power** 可重新连接或关闭相机。先连上相机并将 **BT wake** 设为 **On**，相机关机后可选择 **Wake cam** 唤醒并回连。Stick 会记住所连接相机的序列号后缀和 BLE 地址。
 
-Stick 的独立电源键保留硬件电源功能。空闲 15 秒关闭背光，空闲 5 分钟自动关闭 Stick。
+Stick 的独立电源键保留硬件电源功能。空闲 30 秒关闭背光，空闲 5 分钟自动关闭 Stick。
 
-主模式界面采用 [StickS3 设计稿](docs/design/StickS3-UCD2-Concept-v1.png) 的深色布局。录像页显示机身上报的计时和脉冲红点。停止过程中显示等待指示，收到已保存文件的证据后才显示 `SAVED`。远程开机页依次显示预扫描、ORBIT 广播、广播后扫描、蓝牙连接和同步，成功后回到拍摄首页。
+首页上方显示拍摄模式、录像计时或连接状态，中间是 Stick 与相机的电量，底部显示剩余存储或当前连接详情。菜单页一屏显示五项，按键操作见上表。收到已保存文件的证据后，屏幕才会显示 `Saved`。远程开机依次经过预扫描、ORBIT 广播、广播后扫描、蓝牙连接和同步，成功后回到拍摄首页。
 
 ## 运行界面
 
-以下画面是添加 iPhone 升级入口前，用固件的 `RemoteUI` 绘图代码在桌面 M5GFX 中运行后直接抓取的 **135×240** 帧。现在 **BLE Profile** 页多了一项 **iPhone Update**。相机连接、电量、媒体与计时采用测试值，配对、收发和亮屏效果仍需在板子上验证。
+这些 **135×240** 画面直接由当前固件的 `RemoteUI` 绘图代码渲染。相机连接、电量、存储和计时使用测试值。扫描时的亮线沿图标外侧的圆角矩形边框循环。
 
-| 长按 B 后，选 BLE Profile | 选 Mini HID，按 A 切换 | Mini HID 广播中 | 屏幕确认绑定和订阅后可按 A |
+| 主菜单的 BLE Mode | 选择 Mini HID | Mini HID 广播中 | HID 亮屏准备就绪 |
 | --- | --- | --- | --- |
-| ![主菜单的 BLE Profile](docs/screens/ble-profile-menu.png) | ![BLE 模式选择](docs/screens/ble-profiles.png) | ![Mini HID 正在广播](docs/screens/mini-advertising.png) | ![Mini HID 已具备亮屏测试条件](docs/screens/mini-subscribed.png) |
+| ![主菜单的 BLE Mode](docs/screens/ble-profile-menu.png) | ![BLE 模式选择](docs/screens/ble-profiles.png) | ![Mini HID 正在广播](docs/screens/mini-advertising.png) | ![Mini HID 已具备亮屏测试条件](docs/screens/mini-subscribed.png) |
 
-在 Mini HID 首页长按 B 后，会回到同一个 [BLE Profile 模式页](docs/screens/mini-return.png)。选择 **UCD2 remote** 并按 A，即可重启回到主模式。
+在 Mini HID 首页长按 B 后，会回到 [BLE Mode 模式页](docs/screens/mini-return.png)。选择 **UCD2** 并按 A，即可重启回到主模式。
 
-| 主模式拍摄首页 | 录像计时 | 保存确认 | ORBIT 唤醒 |
-| --- | --- | --- | --- |
-| ![主模式拍摄首页](docs/screens/ucd2-home.png) | ![录像计时](docs/screens/ucd2-recording.png) | ![视频保存确认](docs/screens/ucd2-saved.png) | ![ORBIT 广播](docs/screens/ucd2-waking.png) |
+| 拍摄待机 | 录像计时 | 保存确认 | ORBIT 唤醒 | 扫描相机 |
+| --- | --- | --- | --- | --- |
+| ![拍摄待机与剩余存储](docs/screens/ucd2-home.png) | ![录像计时](docs/screens/ucd2-recording.png) | ![视频保存确认](docs/screens/ucd2-saved.png) | ![ORBIT 广播](docs/screens/ucd2-waking.png) | ![沿图标边框循环的扫描动画](docs/screens/ucd2-scanning.gif) |
 
 ## 编译和串口
 
 在项目目录运行 `pio run -e m5stack-sticks3`。烧录可使用 VS Code 的 PlatformIO **Upload** 或 `pio run -e m5stack-sticks3 -t upload`。用 `pio device monitor -b 115200` 打开串口，开启换行后可发送以下指令。
 
-[下载 UCD2 和 Mini HID 应用镜像](firmware/InstaStickRemote-StickS3-iPhone-OTA.bin)。该 `.bin` 可供 iPhone App 选取，也适用于本项目布局的 `0x10000` 应用分区。首次刷入请用 [Windows 一键烧录包](#windows-一键烧录) 或 PlatformIO 烧录命令，写入完整的启动组件和应用。
+[下载旧版 UCD2 和 Mini HID 应用镜像](firmware/InstaStickRemote-StickS3-iPhone-OTA.bin)。该 `.bin` 可供 iPhone App 选取，也适用于本项目布局的 `0x10000` 应用分区。首次刷入请用 [Windows 一键烧录包](#windows-一键烧录) 或 PlatformIO 烧录命令，写入完整的启动组件和应用。
 
 该镜像已通过 `m5stack-sticks3` 编译和 ESP32-S3 镜像校验。SHA-256 为 `a2f6331f118768a4b4085648616bb438493bb47e43ff54f1e9453e397f42da27`。
 
@@ -82,13 +83,13 @@ Stick 的独立电源键保留硬件电源功能。空闲 15 秒关闭背光，�
 
 1. **操作和排版**。确认正面 A、侧面 B 和长按返回，检查 135×240 屏幕回显的模式、参数与设备信息。
 2. **拍摄和落盘**。普通录像期间核对计时与红点。停录后观察等待动效及 `SAVED` 对勾，再核对相册。普通拍照也检查一次。
-3. **远程关机与开机回连**。先在相机开启蓝牙唤醒。用 Stick 的 `Power off` 关机，再选 `Wake camera`。核对广播、扫描、连接、同步以及回连后是否能拍摄。准备一次相机不响应的测试，观察超时是否回到离线页。
+3. **远程关机与开机回连**。先在相机开启蓝牙唤醒。用 Stick 的 `Power off` 关机，再选 `Wake cam`。核对广播、扫描、连接、同步以及回连后是否能拍摄。准备一次相机不响应的测试，观察超时是否回到离线页。
 4. **模式切换和记忆**。用菜单切换两次，观察重启是否进入所选模式。断电再开机核对模式记忆，切回 UCD2 后检查原来保存的相机能否回连。
 
 ## Mini HID 配对与亮屏实验
 
-在 **BLE Profile** 中选 **Mini HID**。重启后 Stick 广播 **Insta360 Mini Remote** 约 120 秒。在相机的遥控器菜单搜索并连接。未连接时短按 B 可重新发起广播。
+在 **BLE Mode** 中选 **Mini HID**。重启后 Stick 广播 **Insta360 Mini Remote** 约 120 秒。在相机的遥控器菜单搜索并连接。未连接时短按 B 可重新发起广播。
 
-串口（115200）分别记录连入、安全请求、加密与绑定、Report Map（`2A4B`）读取和 CCCD。屏幕显示 **Bond + ENC OK**、**Wake CCCD OK** 后，让相机自动熄屏，短按正面 A 一次，观察机身屏幕和相册。A 发送标准 HID `System Wake Up` 候选的按下与释放。该报告和 PnP ID 均为实验值，Ace Pro 3 的绑定及亮屏效果待实机验证。
+串口（115200）分别记录连入、安全请求、加密与绑定、Report Map（`2A4B`）读取和 CCCD。屏幕显示 **BLE BOND / Paired** 和 **WAKE METHOD / HID** 后，让相机自动熄屏，短按正面 A 一次，观察机身屏幕和相册。A 发送标准 HID `System Wake Up` 候选的按下与释放。该报告和 PnP ID 均为实验值，Ace Pro 3 的绑定及亮屏效果待实机验证。
 
 Android Lab 已实测 `3 → 12` 可拍照亮屏并删除测试照，`3 → 6` 两次仍有照片落盘。 [Android Lab 实测记录](https://github.com/doublemarkpro/AcePro3RemoteAndroid/blob/main/docs/FEATURES_AND_PROTOCOL.md#2026-12-08-拍摄亮屏与取消实测)
