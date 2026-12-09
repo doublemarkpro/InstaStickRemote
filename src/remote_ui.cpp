@@ -34,7 +34,7 @@ constexpr uint16_t Border     = 0x3A8D;
 constexpr uint16_t White      = 0xFFFF;
 constexpr uint16_t Muted      = 0xBE7C;
 constexpr uint16_t Disabled   = 0x84B4;
-constexpr uint16_t Cyan       = 0x5F5F;
+constexpr uint16_t StickBlue  = 0x4C7D;  // RGB565 match for the photographed StickS3 front button.
 constexpr uint16_t Teal       = 0x5FB6;
 constexpr uint16_t Red        = 0xFB6E;
 constexpr uint16_t Amber      = 0xFE09;
@@ -101,7 +101,7 @@ OutlinePoint iconOutlinePoint(float distance) {
     }
 }
 
-void drawScanOutline(M5Canvas& canvas, uint32_t elapsed, uint16_t color) {
+void drawIconOutline(M5Canvas& canvas, uint32_t elapsed, uint16_t color) {
     constexpr uint32_t PeriodMs = 1600;
     constexpr int Segments = 12;
     constexpr float Step = 2.0f;
@@ -292,9 +292,9 @@ void RemoteUI::homeCameraDetail(const Insta360BLE& camera) {
     if (info.totalBytes) {
         const char* location = info.cardLocation == 2 ? "INTERNAL STORAGE" :
                                info.cardLocation == 3 ? "SD STORAGE" : "STORAGE";
-        homeDetail(location, String(info.freeBytes / BytesPerGB, 1) + " GB free", Cyan);
+        homeDetail(location, String(info.freeBytes / BytesPerGB, 1) + " GB free", StickBlue);
     } else {
-        homeDetail("CAMERA", camera.deviceLabel(), Cyan);
+        homeDetail("CAMERA", camera.deviceLabel(), StickBlue);
     }
 }
 
@@ -355,10 +355,16 @@ void RemoteUI::drawLink(const RemoteUIState& state, const Insta360BLE& camera) {
     const char* detail = camera.hasSavedCamera() ? camera.deviceLabel() : "No camera linked";
     const auto link = camera.link();
     const bool ready = link == CameraLink::Ready;
+    const bool retrying = camera.reconnectPending();
     Icon icon = Offline;
     switch (link) {
         case CameraLink::Offline:
-            if (*camera.feedback()) {
+            if (retrying) {
+                title = "Reconnecting";
+                detailLabel = "LINK LOST";
+                detail = "Retrying once";
+                icon = Link;
+            } else if (*camera.feedback()) {
                 detailLabel = "LINK STATUS";
                 detail = camera.feedback();
             }
@@ -383,10 +389,11 @@ void RemoteUI::drawLink(const RemoteUIState& state, const Insta360BLE& camera) {
             break;
     }
 
-    const uint16_t accent = ready ? Teal : (link == CameraLink::Offline ? Amber : Cyan);
-    const bool scanning = link == CameraLink::Scanning;
-    activityCard("CAMERA LINK", title, icon, accent, !ready && !scanning && link != CameraLink::Offline);
-    if (scanning) drawScanOutline(canvas_, now_ - linkAt_, accent);
+    const uint16_t accent = ready ? Teal : (link == CameraLink::Offline && !retrying ? Amber : StickBlue);
+    const bool tracing = link == CameraLink::Scanning || link == CameraLink::Waking;
+    const bool spinning = link == CameraLink::Connecting || link == CameraLink::Syncing;
+    activityCard("CAMERA LINK", title, icon, accent, spinning);
+    if (tracing) drawIconOutline(canvas_, now_ - linkAt_, accent);
     const bool showNotice = hasActiveNotice(state, now_);
     homeDetail(showNotice ? "STATUS" : detailLabel, showNotice ? state.notice : detail, showNotice ? Amber : accent);
 }
@@ -435,32 +442,32 @@ void RemoteUI::drawHome(const RemoteUIState& state, const Insta360BLE& camera) {
         else if (off) icon = Power;
         else if (work == CameraWork::Photo) icon = Photo;
         else if (work == CameraWork::Switching) icon = SwitchMode;
-        activityCard(off ? "CAMERA POWER" : "CAPTURE", workText(work), icon, off ? Red : Cyan, true);
-        if (mode && !off) homeDetail("MODE", mode->label, Cyan);
-        else homeDetail("CAMERA", camera.deviceLabel(), off ? Red : Cyan);
+        activityCard(off ? "CAMERA POWER" : "CAPTURE", workText(work), icon, off ? Red : StickBlue, true);
+        if (mode && !off) homeDetail("MODE", mode->label, StickBlue);
+        else homeDetail("CAMERA", camera.deviceLabel(), off ? Red : StickBlue);
     } else if (camera.continuousCapture()) {
         drawCapture(camera);
     } else if (state.countdown) {
-        homePanel("SELF-TIMER", Cyan);
+        homePanel("SELF-TIMER", StickBlue);
         text(String(state.countdown), Center, MainValueY, White, 7, true, PanelWidth - 12);
         heading("Photo", MainTitleY, White);
         homeCameraDetail(camera);
     } else if (recentSave(camera, now_)) {
         drawSaved(camera.lastSave());
     } else if (camera.capturing()) {
-        activityCard("CAPTURE", "Taking photo", Photo, Cyan, true);
+        activityCard("CAPTURE", "Taking photo", Photo, StickBlue, true);
         homeCameraDetail(camera);
     } else if (now_ - linkAt_ < LinkedMs) {
         drawLink(state, camera);
     } else if (!mode || !camera.captureKnown()) {
-        activityCard("CAMERA STATUS", !mode ? "Unknown mode" : "Syncing", Info, Cyan);
+        activityCard("CAMERA STATUS", !mode ? "Unknown mode" : "Syncing", Info, StickBlue);
         if (*feedback) homeDetail("STATUS", feedback, Amber);
-        else homeDetail("CAMERA", camera.deviceLabel(), Cyan);
+        else homeDetail("CAMERA", camera.deviceLabel(), StickBlue);
     } else {
         const bool timer = camera.mode() == CameraMode::Photo && state.selfTimer;
         activityCard(timer ? "SELF-TIMER READY" : "READY", mode->label, mode->option == 40 ? Photo : Video, Teal);
         if (hasActiveNotice(state, now_)) homeDetail("STATUS", state.notice, Amber);
-        else if (*feedback) homeDetail("STATUS", feedback, Cyan);
+        else if (*feedback) homeDetail("STATUS", feedback, StickBlue);
         else if (timer) homeDetail("PHOTO DELAY", "3 seconds", Teal);
         else homeCameraDetail(camera);
     }
@@ -468,13 +475,13 @@ void RemoteUI::drawHome(const RemoteUIState& state, const Insta360BLE& camera) {
 
 void RemoteUI::row(int y, const char* label, const String& value, bool selected, uint8_t icon, bool disabled) {
     const bool highlighted = selected && !disabled;
-    const uint16_t bg = highlighted ? Cyan : Surface;
+    const uint16_t bg = highlighted ? StickBlue : Surface;
     const uint16_t fg = highlighted ? Background : (disabled ? Disabled : White);
-    const uint16_t ic = highlighted ? Background : (disabled ? Disabled : Cyan);
+    const uint16_t ic = highlighted ? Background : (disabled ? Disabled : StickBlue);
     constexpr int Right = PanelX + PanelWidth - 5;
     const int centerY = y + RowHeight / 2;
     canvas_.fillSmoothRoundRect(PanelX, y, PanelWidth, RowHeight, 4, bg);
-    if (selected && disabled) canvas_.drawRoundRect(PanelX, y, PanelWidth, RowHeight, 4, Cyan);
+    if (selected && disabled) canvas_.drawRoundRect(PanelX, y, PanelWidth, RowHeight, 4, StickBlue);
     blitIcon(canvas_, icon, 18, centerY, SmallIconSize, ic, bg);
 
     const int x = icon == Blank ? 11 : 32;
@@ -512,7 +519,8 @@ void RemoteUI::drawMiniHid(const RemoteUIState& state) {
     const char* detailLabel = "LINK STATUS";
     const char* detail = "";
     if (hid.waking) {
-        activityCard("MINI HID", "Waking", Wake, Cyan, true);
+        activityCard("MINI HID", "Waking", Wake, StickBlue);
+        drawIconOutline(canvas_, now_, StickBlue);
         detailLabel = "ORBIT WAKE";
         detail = "Sending signal";
     } else if (hid.linked) {
@@ -520,14 +528,14 @@ void RemoteUI::drawMiniHid(const RemoteUIState& state) {
         detailLabel = canWake ? "WAKE METHOD" : "LINK STATUS";
         detail = canWake ? (hidReady ? "HID" : "ORBIT") : "Connect via UCD2";
     } else if (hid.advertising) {
-        activityCard("MINI HID", "Advertising", Bluetooth, Cyan, true);
+        activityCard("MINI HID", "Advertising", Bluetooth, StickBlue, true);
         detail = "Pair on camera";
     } else {
         activityCard("MINI HID", hid.available ? "Offline" : "BLE error", Bluetooth, Amber);
         detail = hid.available ? (hid.orbitAvailable ? "Ready to wake" : "Connect via UCD2") : "BLE unavailable";
     }
     const bool showNotice = hasActiveNotice(state, now_);
-    homeDetail(showNotice ? "STATUS" : detailLabel, showNotice ? state.notice : detail, showNotice ? Amber : Cyan);
+    homeDetail(showNotice ? "STATUS" : detailLabel, showNotice ? state.notice : detail, showNotice ? Amber : StickBlue);
 }
 
 void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
@@ -628,7 +636,7 @@ void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
     const bool showNotice = hasActiveNotice(state, now_);
     const char* feedback = camera.feedback();
     if (showNotice || *feedback) {
-        text(showNotice ? state.notice : feedback, Center, Height - 8, showNotice ? Amber : Cyan, 1, true, PanelWidth);
+        text(showNotice ? state.notice : feedback, Center, Height - 8, showNotice ? Amber : StickBlue, 1, true, PanelWidth);
     }
 }
 
@@ -639,7 +647,7 @@ void RemoteUI::drawInfo(const Insta360BLE& camera) {
     if (!ready) text("Offline", 89, 60, Amber, 1);
 
     canvas_.fillSmoothRoundRect(PanelX, 75, PanelWidth, 58, 4, Surface);
-    blitIcon(canvas_, Storage, 19, 104, SmallIconSize, info.totalBytes ? Cyan : Disabled, Surface);
+    blitIcon(canvas_, Storage, 19, 104, SmallIconSize, info.totalBytes ? StickBlue : Disabled, Surface);
     if (info.totalBytes) {
         const char* storage = info.cardLocation == 2 ? "INT" : (info.cardLocation == 3 ? "SD" : "MEM");
         text(String(info.freeBytes / BytesPerGB, 1) + " GB free", 32, 95, White, 2, false, 92);

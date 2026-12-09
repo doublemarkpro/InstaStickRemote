@@ -17,6 +17,10 @@ constexpr uint16_t GetImage = 10;
 constexpr uint16_t SetImage = 9;
 constexpr uint16_t GetStatus = 15;
 constexpr uint16_t Success = 200;
+constexpr uint32_t ScanDurationMs = 5000;
+constexpr uint32_t WakeProbeMs = 1500;
+constexpr uint32_t WakeScanMs = 15000;
+constexpr uint32_t ReconnectDelayMs = 1500;
 constexpr uint16_t ImageFields[] = {59, 53, 33, 63, 43, 35, 7, 31, 39, 26};
 static_assert(sizeof(ImageFields) / sizeof(*ImageFields) == static_cast<uint8_t>(ImageOption::Count), "Image option map is incomplete");
 
@@ -96,7 +100,6 @@ void Insta360BLE::begin() {
     connectionResults_ = xQueueCreate(1, sizeof(ConnectionResult));
     if (!candidates_ || !notifications_ || !connectionResults_) {
         show("BLE memory error");
-        autoScan_ = false;
         return;
     }
     instance = this;
@@ -109,10 +112,11 @@ void Insta360BLE::begin() {
     scan->setActiveScan(true);
     scan->setInterval(45);
     scan->setWindow(30);
-    beginScan(5000);
+    beginScan(ScanDurationMs);
 }
 
 void Insta360BLE::beginScan(uint32_t duration) {
+    reconnectPending_ = false;
     if (!candidates_ || !notifications_ || !connectionResults_) return;
     auto* scan = NimBLEDevice::getScan();
     scan->stop();
@@ -124,7 +128,6 @@ void Insta360BLE::beginScan(uint32_t duration) {
         linkDeadline_ = millis() + duration;
     } else {
         link_ = CameraLink::Offline;
-        nextScanAt_ = millis() + 2000;
         tryWake_ = false;
         wakeRetryScan_ = false;
         show("Scan failed");
@@ -268,12 +271,11 @@ void Insta360BLE::resetLink() {
     queryMode_ = false;
     refreshInfo_ = false;
     refreshImage_ = false;
-    nextScanAt_ = millis() + 1500;
+    reconnectPending_ = false;
 }
 
 void Insta360BLE::disconnect() {
     if (link_ == CameraLink::Connecting) return;
-    autoScan_ = false;
     tryWake_ = false;
     wakeRetryScan_ = false;
     if (candidates_ && notifications_ && connectionResults_) {
@@ -287,8 +289,7 @@ void Insta360BLE::reconnect() {
     if (linkBusy()) return;
     if (ready() && !guardIdle()) return;
     disconnect();
-    autoScan_ = true;
-    beginScan(5000);
+    beginScan(ScanDurationMs);
 }
 
 void Insta360BLE::forgetCamera() {
@@ -305,9 +306,8 @@ void Insta360BLE::forgetCamera() {
     cameraLabel_[0] = '\0';
     rejectedAddress_ = "";
     rejectedUntil_ = 0;
-    autoScan_ = true;
     show("Target cleared");
-    beginScan(5000);
+    beginScan(ScanDurationMs);
 }
 
 void Insta360BLE::wakeCamera() {
@@ -317,16 +317,14 @@ void Insta360BLE::wakeCamera() {
         show("Connect once first");
         return;
     }
-    autoScan_ = true;
     tryWake_ = true;
     wakeRetryScan_ = false;
-    beginScan(1500);
+    beginScan(WakeProbeMs);
 }
 
 void Insta360BLE::startWakeBroadcast() {
     if (!camera_wake::startOrbit(savedSuffix_)) {
         show("Wake broadcast failed");
-        nextScanAt_ = millis() + 2500;
         return;
     }
     link_ = CameraLink::Waking;
@@ -343,9 +341,13 @@ void Insta360BLE::updateLink() {
     }
     if (link_ == CameraLink::Syncing || ready()) {
         if (client_->isConnected()) return;
-        const bool shuttingDown = work_ == CameraWork::PowerOff && powerAccepted_;
-        if (shuttingDown) autoScan_ = false;
+        const bool wasReady = ready();
+        const bool shuttingDown = powerAccepted_;
         resetLink();
+        if (wasReady && !shuttingDown) {
+            reconnectPending_ = true;
+            nextScanAt_ = now + ReconnectDelayMs;
+        }
         show(shuttingDown ? "Camera off" : "Link lost");
         return;
     }
@@ -360,23 +362,24 @@ void Insta360BLE::updateLink() {
         if (!reached(now, linkDeadline_) && NimBLEDevice::getScan()->isScanning()) return;
         NimBLEDevice::getScan()->stop();
         link_ = CameraLink::Offline;
-        nextScanAt_ = now + 4000;
         if (tryWake_) {
             tryWake_ = false;
             startWakeBroadcast();
         } else if (wakeRetryScan_) {
             wakeRetryScan_ = false;
             show("Wake not confirmed");
+        } else {
+            show("Camera not found");
         }
         return;
     }
     if (link_ == CameraLink::Waking && reached(now, linkDeadline_)) {
         NimBLEDevice::getAdvertising()->stop();
         wakeRetryScan_ = true;
-        beginScan(15000);
+        beginScan(WakeScanMs);
         if (scanningAfterWake()) show("Scanning after ORBIT");
-    } else if (link_ == CameraLink::Offline && autoScan_ && reached(now, nextScanAt_)) {
-        beginScan(5000);
+    } else if (link_ == CameraLink::Offline && reconnectPending_ && reached(now, nextScanAt_)) {
+        beginScan(ScanDurationMs);
     }
 }
 
@@ -905,7 +908,6 @@ void Insta360BLE::onEvent(uint16_t code, View body) {
             break;
         }
         case 8197:
-            autoScan_ = false;
             powerAccepted_ = true;
             work_ = CameraWork::PowerOff;
             workDeadline_ = millis() + 5000;

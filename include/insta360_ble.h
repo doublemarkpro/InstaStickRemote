@@ -50,6 +50,7 @@ public:
     CameraWork work() const { return work_; }
     CameraMode mode() const { return mode_; }
     bool ready() const { return link_ == CameraLink::Ready; }
+    bool reconnectPending() const { return reconnectPending_; }
     bool scanningAfterWake() const { return link_ == CameraLink::Scanning && wakeRetryScan_; }
     bool linkBusy() const {
         return tryWake_ || scanningAfterWake() || link_ == CameraLink::Waking ||
@@ -191,7 +192,7 @@ private:
     uint32_t workDeadline_ = 0;
     uint32_t pollAt_ = 0;
 
-    bool autoScan_ = true;
+    bool reconnectPending_ = false;
     bool tryWake_ = false;
     bool wakeRetryScan_ = false;
     uint32_t linkDeadline_ = 0;
