@@ -6,6 +6,7 @@
 
 enum class RemotePage : uint8_t { Home, Modes, Menu, Image, EditImage, Camera, Power, ConfirmOff, Info, Profiles };
 enum class RemoteProfile : uint8_t { Ucd2, MiniHid, Count };
+constexpr uint8_t UpdateMenuIndex = static_cast<uint8_t>(RemoteProfile::Count);
 constexpr uint8_t ProfileMenuIndex = 5;
 constexpr uint8_t MainMenuCount = ProfileMenuIndex + 1;
 

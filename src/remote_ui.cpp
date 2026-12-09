@@ -401,14 +401,13 @@ void RemoteUI::row(int y, const char* label, const String& value, bool selected,
 
 void RemoteUI::drawProfiles(const RemoteUIState& state) {
     text("BLE PROFILE", 10, 42, White);
-    row(66, "UCD2 remote", state.profile == RemoteProfile::Ucd2 ? "NOW" : "",
+    row(64, "UCD2 remote", state.profile == RemoteProfile::Ucd2 ? "NOW" : "",
         state.cursor == static_cast<uint8_t>(RemoteProfile::Ucd2), Video);
-    text("Camera control", 31, 101, Muted, 1);
-    row(113, "Mini HID", state.profile == RemoteProfile::MiniHid ? "NOW" : "",
+    row(103, "Mini HID", state.profile == RemoteProfile::MiniHid ? "NOW" : "",
         state.cursor == static_cast<uint8_t>(RemoteProfile::MiniHid), Bluetooth);
-    text("Pairing probe", 31, 148, Muted, 1);
+    row(142, "iPhone Update", "", state.cursor == UpdateMenuIndex, Stick);
     const bool showNotice = *state.notice && now_ - state.noticeAt < NoticeMs;
-    text(showNotice ? state.notice : "Switch restarts Stick", Center, 178, showNotice ? Amber : Muted, 2, true);
+    text(showNotice ? state.notice : "Select to restart", Center, 180, showNotice ? Amber : Muted, 2, true);
     footer("Select", "Next", "Hold B: Back");
 }
 

@@ -4,6 +4,7 @@
 #include "config.h"
 #include "insta360_ble.h"
 #include "remote_ui.h"
+#include "stick_ota.h"
 
 namespace {
 Insta360BLE camera;
@@ -20,6 +21,7 @@ uint32_t aPressStart = 0;
 bool bHoldHandled = false;
 bool screenAwake = true;
 bool followConnection = false;
+bool firmwareUpdateMode = false;
 int32_t clockOffset = 0;
 
 void openPage(RemotePage page, uint8_t cursor = 0) {
@@ -71,6 +73,10 @@ void applyProfile() {
     if (ui.profile == RemoteProfile::Ucd2 &&
         (ui.countdown || camera.capturing() || camera.work() != CameraWork::None || camera.linkBusy())) {
         notice("Camera busy");
+        return;
+    }
+    if (ui.cursor == UpdateMenuIndex) {
+        stick_ota::enterOnRestart();
         return;
     }
     Preferences settings;
@@ -250,7 +256,7 @@ void buttonB() {
         case RemotePage::Power: count = camera.ready() ? 3 : 2; break;
         case RemotePage::ConfirmOff: count = 2; break;
         case RemotePage::Info: return;
-        case RemotePage::Profiles: count = static_cast<uint8_t>(RemoteProfile::Count); break;
+        case RemotePage::Profiles: count = UpdateMenuIndex + 1; break;
     }
     ui.cursor = (ui.cursor + 1) % count;
 }
@@ -409,6 +415,8 @@ void setup() {
     M5.begin(cfg);
     Serial.begin(115200);
     M5.Display.setBrightness(LCD_ACTIVE_BRIGHTNESS);
+    firmwareUpdateMode = stick_ota::startIfRequested();
+    if (firmwareUpdateMode) return;
     screen.begin();
     ui.profile = loadProfile();
     lastActivity = millis();
@@ -421,10 +429,16 @@ void setup() {
         camera.begin();
     }
     screen.draw(ui, camera, millis());
+    stick_ota::acceptRunningImage();
 }
 
 void loop() {
     M5.update();
+    if (firmwareUpdateMode) {
+        stick_ota::update();
+        delay(10);
+        return;
+    }
     if (ui.profile == RemoteProfile::MiniHid) {
         updateMiniHid();
     } else {

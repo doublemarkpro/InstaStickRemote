@@ -4,7 +4,7 @@
 
 ## Windows 一键烧录
 
-[下载 StickS3 一键烧录 ZIP](firmware/StickS3-Flasher-Windows-x64-2026-12-09.zip)。适用于 Windows 10 / 11 x64，可离线烧录，无需安装 Python、PlatformIO 或编译固件。包内包含双模式固件和首次烧录所需的启动组件。
+[下载 StickS3 一键烧录 ZIP](firmware/StickS3-Flasher-Windows-x64-iPhone-OTA.zip)。适用于 Windows 10 / 11 x64，可离线烧录，无需安装 Python、PlatformIO 或编译固件。包内包含支持 iPhone 蓝牙升级的双模式固件和首次烧录所需的启动组件。
 
 1. **解压整个 ZIP**，用 USB 数据线连接 M5Stack StickS3。
 2. 双击 `StickS3Flasher.exe`。只有一个 Espressif USB 串口时会自动选中。有多个设备时，选择 StickS3 对应的串口。
@@ -13,6 +13,10 @@
 若找不到串口或无法连接，保持 USB 连接，按住 Stick 的独立电源键，等绿灯闪烁后松开，再在工具里刷新串口。[M5Stack StickS3 下载模式](https://docs.m5stack.com/en/core/StickS3)
 
 工具在写入前核对镜像哈希、ESP32-S3 型号和 8 MB 闪存，依次写入启动器、分区表、OTA 启动数据和应用。刷写本项目分区布局的旧固件时保留 NVS 设置。
+
+## iPhone 蓝牙升级
+
+先用 [支持 OTA 的 Windows 烧录包](firmware/StickS3-Flasher-Windows-x64-iPhone-OTA.zip) 或 PlatformIO 通过 USB 刷入当前固件。之后可以在遥控器的 **BLE Profile → iPhone Update** 中启动蓝牙升级，用 iPhone 发送应用镜像，校验通过后按 Stick 正面 A 安装。 [iPhone App、IPA 构建和真机步骤](https://github.com/doublemarkpro/iOSESPUpdater)
 
 ## 一次烧录，两种 BLE 模式
 
@@ -46,7 +50,7 @@ Stick 的独立电源键保留硬件电源功能。空闲 15 秒关闭背光，�
 
 ## 运行界面
 
-以下画面是用固件的 `RemoteUI` 绘图代码在桌面 M5GFX 中运行后，直接抓取的 **135×240** 帧。相机连接、电量、媒体与计时采用测试值，配对、收发和亮屏效果仍需在板子上验证。
+以下画面是添加 iPhone 升级入口前，用固件的 `RemoteUI` 绘图代码在桌面 M5GFX 中运行后直接抓取的 **135×240** 帧。现在 **BLE Profile** 页多了一项 **iPhone Update**。相机连接、电量、媒体与计时采用测试值，配对、收发和亮屏效果仍需在板子上验证。
 
 | 长按 B 后，选 BLE Profile | 选 Mini HID，按 A 切换 | Mini HID 广播中 | 屏幕确认绑定和订阅后可按 A |
 | --- | --- | --- | --- |
@@ -62,9 +66,9 @@ Stick 的独立电源键保留硬件电源功能。空闲 15 秒关闭背光，�
 
 在项目目录运行 `pio run -e m5stack-sticks3`。烧录可使用 VS Code 的 PlatformIO **Upload** 或 `pio run -e m5stack-sticks3 -t upload`。用 `pio device monitor -b 115200` 打开串口，开启换行后可发送以下指令。
 
-[下载 UCD2 和 Mini HID 应用镜像](firmware/InstaStickRemote-StickS3-UCD2-MiniHID-2026-12-09.bin)。该 `.bin` 适用于本项目布局的 `0x10000` 应用分区。首次刷入请用 [Windows 一键烧录包](#windows-一键烧录) 或 PlatformIO 烧录命令，写入完整的启动组件和应用。
+[下载 UCD2 和 Mini HID 应用镜像](firmware/InstaStickRemote-StickS3-iPhone-OTA.bin)。该 `.bin` 可供 iPhone App 选取，也适用于本项目布局的 `0x10000` 应用分区。首次刷入请用 [Windows 一键烧录包](#windows-一键烧录) 或 PlatformIO 烧录命令，写入完整的启动组件和应用。
 
-该镜像已通过 `m5stack-sticks3` 编译和 ESP32-S3 镜像校验。SHA-256 为 `04342da69dfd3ae50885f9c80b1d3cd37d3ba49deb79298291ab7fc85ee800da`。
+该镜像已通过 `m5stack-sticks3` 编译和 ESP32-S3 镜像校验。SHA-256 为 `a2f6331f118768a4b4085648616bb438493bb47e43ff54f1e9453e397f42da27`。
 
 | 串口指令 | 操作 |
 | --- | --- |
