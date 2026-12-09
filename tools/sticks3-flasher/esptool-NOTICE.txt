@@ -1,0 +1,6 @@
+This bundle runs Espressif esptool v4.9.0 as a separate program.
+esptool is distributed under the GNU General Public License, version 2 or later.
+The upstream license and corresponding release source archive are provided here.
+
+Windows binary: https://github.com/espressif/esptool/releases/download/v4.9.0/esptool-v4.9.0-windows-amd64.zip
+Source: https://github.com/espressif/esptool/archive/refs/tags/v4.9.0.zip
