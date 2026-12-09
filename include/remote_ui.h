@@ -2,8 +2,12 @@
 
 #include <M5Unified.h>
 #include "insta360_ble.h"
+#include "mini_hid_probe.h"
 
-enum class RemotePage : uint8_t { Home, Modes, Menu, Image, EditImage, Camera, Power, ConfirmOff, Info };
+enum class RemotePage : uint8_t { Home, Modes, Menu, Image, EditImage, Camera, Power, ConfirmOff, Info, Profiles };
+enum class RemoteProfile : uint8_t { Ucd2, MiniHid, Count };
+constexpr uint8_t ProfileMenuIndex = 5;
+constexpr uint8_t MainMenuCount = ProfileMenuIndex + 1;
 
 struct RemoteUIState {
     RemotePage page = RemotePage::Home;
@@ -13,6 +17,10 @@ struct RemoteUIState {
     uint8_t countdown = 0;
     bool selfTimer = false;
     bool clockReady = false;
+    RemoteProfile profile = RemoteProfile::Ucd2;
+    mini_hid::Status hid;
+    const char* notice = "";
+    uint32_t noticeAt = 0;
 };
 
 struct ImageChoice {
@@ -41,6 +49,8 @@ private:
     void drawLink(const Insta360BLE& camera);
     void drawCapture(const Insta360BLE& camera);
     void drawSaved(const CameraSave& saved);
+    void drawProfiles(const RemoteUIState& state);
+    void drawMiniHid(const RemoteUIState& state);
     void text(const String& value, int x, int y, uint16_t color, int font = 2, bool centered = false);
     void heading(const String& value, int y, uint16_t color);
     void footer(const char* a, const char* b = "", const char* note = "");

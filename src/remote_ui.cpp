@@ -19,6 +19,7 @@ constexpr uint16_t Amber = 0xFEB0;
 constexpr uint32_t SaveMs = 1600;
 constexpr uint32_t LinkedMs = 850;
 constexpr uint32_t PulseMs = 1200;
+constexpr uint32_t NoticeMs = 2400;
 constexpr float Radians = 0.01745329252f;
 
 enum Icon : uint8_t { Blank, Photo, Video, Timer, Settings, Power, Info, Grid, ZoomIcon, Audio, Storage, Stick, Bluetooth };
@@ -182,7 +183,10 @@ void RemoteUI::begin() {
 }
 
 void RemoteUI::text(const String& value, int x, int y, uint16_t color, int font, bool centered) {
-    canvas_.setTextFont(font);
+    const lgfx::IFont* type = &lgfx::fonts::Font2;
+    if (font == 1) type = &lgfx::fonts::Font0;
+    else if (font == 7) type = &lgfx::fonts::Font7;
+    canvas_.setFont(type);
     canvas_.setTextSize(1);
     if (centered) {
         const int width = canvas_.textWidth(value);
@@ -216,7 +220,7 @@ void RemoteUI::footer(const char* a, const char* b, const char* note) {
         action(b, 'B', 77, Muted);
     } else if (*a || *b) {
         const char* label = *a ? a : b;
-        canvas_.setTextFont(1);
+        canvas_.setFont(&lgfx::fonts::Font0);
         canvas_.setTextSize(1);
         action(label, *a ? 'A' : 'B', Center - (18 + canvas_.textWidth(label)) / 2, *a ? Cyan : Muted);
     }
@@ -225,6 +229,7 @@ void RemoteUI::footer(const char* a, const char* b, const char* note) {
 
 bool RemoteUI::animated(const RemoteUIState& state, const Insta360BLE& camera, uint32_t now) const {
     if (state.page != RemotePage::Home) return false;
+    if (state.profile == RemoteProfile::MiniHid) return state.hid.advertising;
     return (camera.link() != CameraLink::Offline && !camera.ready()) ||
            camera.work() != CameraWork::None || camera.capturing() || recentSave(camera, now) ||
            (shownLink_ == CameraLink::Ready && now - linkAt_ < LinkedMs);
@@ -237,12 +242,16 @@ void RemoteUI::draw(const RemoteUIState& state, const Insta360BLE& camera, uint3
         linkAt_ = now;
     }
     canvas_.fillSprite(Background);
-    text("ACE PRO 3", 9, 14, White);
-    drawIcon(canvas_, Bluetooth, 94, 7, 14, camera.ready() ? Cyan : Muted);
-    smallBattery(canvas_, 111, 10, camera.info().battery, camera.ready() ? White : Divider);
+    const bool mini = state.profile == RemoteProfile::MiniHid;
+    const bool linked = mini ? state.hid.linked : camera.ready();
+    text(mini ? "MINI HID" : "ACE PRO 3", 9, 14, White);
+    drawIcon(canvas_, Bluetooth, 94, 7, 14, linked ? Cyan : Muted);
+    smallBattery(canvas_, 111, 10, mini ? state.stickBattery : camera.info().battery, linked ? White : Divider);
     canvas_.drawFastHLine(8, 27, 119, Divider);
 
-    if (state.page == RemotePage::Home) drawHome(state, camera);
+    if (state.page == RemotePage::Profiles) drawProfiles(state);
+    else if (state.page == RemotePage::Home && mini) drawMiniHid(state);
+    else if (state.page == RemotePage::Home) drawHome(state, camera);
     else if (state.page == RemotePage::Info) drawInfo(state, camera);
     else drawList(state, camera);
     canvas_.pushSprite(0, 0);
@@ -382,12 +391,48 @@ void RemoteUI::row(int y, const char* label, const String& value, bool selected,
     if (icon) drawIcon(canvas_, icon, 12, y + 5, 13, selected ? Background : Cyan);
     const int x = icon ? 31 : 13;
     canvas_.setTextSize(1);
-    canvas_.setTextFont(1);
+    canvas_.setFont(&lgfx::fonts::Font0);
     const int right = 123 - canvas_.textWidth(value);
-    canvas_.setTextFont(2);
+    canvas_.setFont(&lgfx::fonts::Font2);
     const int font = x + canvas_.textWidth(label) < right - 3 ? 2 : 1;
     text(label, x, y + 11, fg, font);
     text(value, right, y + 11, selected ? Background : Muted, 1);
+}
+
+void RemoteUI::drawProfiles(const RemoteUIState& state) {
+    text("BLE PROFILE", 10, 42, White);
+    row(66, "UCD2 remote", state.profile == RemoteProfile::Ucd2 ? "NOW" : "",
+        state.cursor == static_cast<uint8_t>(RemoteProfile::Ucd2), Video);
+    text("Camera control", 31, 101, Muted, 1);
+    row(113, "Mini HID", state.profile == RemoteProfile::MiniHid ? "NOW" : "",
+        state.cursor == static_cast<uint8_t>(RemoteProfile::MiniHid), Bluetooth);
+    text("Pairing probe", 31, 148, Muted, 1);
+    const bool showNotice = *state.notice && now_ - state.noticeAt < NoticeMs;
+    text(showNotice ? state.notice : "Switch restarts Stick", Center, 178, showNotice ? Amber : Muted, 2, true);
+    footer("Select", "Next", "Hold B: Back");
+}
+
+void RemoteUI::drawMiniHid(const RemoteUIState& state) {
+    const auto& hid = state.hid;
+    const bool wakeReady = hid.secure && hid.subscribed;
+    text("PAIRING PROBE", 10, 42, Cyan, 2);
+    if (hid.advertising) {
+        segments(canvas_, 89, (now_ / 65) % 12, Cyan, true);
+        drawIcon(canvas_, Bluetooth, Center - 12, 77, 24, Cyan);
+        heading("Advertising", 137, White);
+        text("Find Stick on camera", Center, 162, Muted, 1, true);
+    } else if (hid.linked) {
+        row(62, "Camera link", "OK", false, Bluetooth);
+        row(96, "Bond + ENC", hid.secure ? "OK" : "WAIT", false, Info);
+        row(130, "Wake CCCD", hid.subscribed ? "OK" : "WAIT", wakeReady, Power);
+        text(wakeReady ? "Wake test ready" : "Waiting for camera", Center, 168, wakeReady ? Teal : Muted, 2, true);
+    } else {
+        drawIcon(canvas_, Bluetooth, Center - 14, 75, 28, Muted);
+        heading(hid.available ? "Idle" : "Unavailable", 137, White);
+        if (hid.available) text("Start a broadcast window", Center, 161, Muted, 1, true);
+    }
+    if (*state.notice && now_ - state.noticeAt < NoticeMs) text(state.notice, Center, 190, Amber, 1, true);
+    footer(wakeReady ? "Wake" : "", hid.available && !hid.linked ? "Advertise" : "", "Hold B: Profile");
 }
 
 void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
@@ -397,7 +442,7 @@ void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
     const bool offlinePower = state.page == RemotePage::Power && !camera.ready();
     switch (state.page) {
         case RemotePage::Modes: title = "MODES"; count = CameraModeCount; break;
-        case RemotePage::Menu: title = "MENU"; count = 5; break;
+        case RemotePage::Menu: title = "MENU"; count = MainMenuCount; break;
         case RemotePage::Image:
             title = "IMAGE";
             count = static_cast<uint8_t>(ImageOption::Count);
@@ -426,8 +471,8 @@ void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
                 if (i == static_cast<uint8_t>(camera.mode())) value = "NOW";
                 break;
             case RemotePage::Menu: {
-                static const char* labels[] = {"Image", "Self-timer", "Camera", "Power", "Info"};
-                static const uint8_t icons[] = {Settings, Timer, Photo, Power, Info};
+                static const char* labels[MainMenuCount] = {"Image", "Self-timer", "Camera", "Power", "Info", "BLE Profile"};
+                static const uint8_t icons[MainMenuCount] = {Settings, Timer, Photo, Power, Info, Bluetooth};
                 label = labels[i];
                 icon = icons[i];
                 if (i == 1) value = state.selfTimer ? "3s" : "Off";

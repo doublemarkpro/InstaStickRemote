@@ -13,6 +13,7 @@ RemoteUIState ui;
 uint32_t lastActivity = 0;
 uint32_t lastDraw = 0;
 uint32_t lastBatteryRead = 0;
+uint32_t lastHidPoll = 0;
 uint32_t lastShake = 0;
 uint32_t countdownStart = 0;
 uint32_t aPressStart = 0;
@@ -24,6 +25,12 @@ int32_t clockOffset = 0;
 void openPage(RemotePage page, uint8_t cursor = 0) {
     ui.page = page;
     ui.cursor = cursor;
+    ui.notice = "";
+}
+
+void notice(const char* message) {
+    ui.notice = message;
+    ui.noticeAt = millis();
 }
 
 void wakeScreen() {
@@ -36,6 +43,46 @@ void wakeScreen() {
 
 bool cameraIdle() {
     return camera.ready() && camera.captureKnown() && !camera.capturing() && camera.work() == CameraWork::None;
+}
+
+void openProfiles() {
+    openPage(RemotePage::Profiles, static_cast<uint8_t>(ui.profile));
+}
+
+void closeProfiles() {
+    if (ui.profile == RemoteProfile::MiniHid) openPage(RemotePage::Home);
+    else openPage(RemotePage::Menu, ProfileMenuIndex);
+}
+
+RemoteProfile loadProfile() {
+    Preferences settings;
+    if (settings.begin("stick-ui", true) && settings.getUChar("profile", 0) == static_cast<uint8_t>(RemoteProfile::MiniHid)) {
+        return RemoteProfile::MiniHid;
+    }
+    return RemoteProfile::Ucd2;
+}
+
+void applyProfile() {
+    const auto profile = static_cast<RemoteProfile>(ui.cursor);
+    if (profile == ui.profile) {
+        closeProfiles();
+        return;
+    }
+    if (ui.profile == RemoteProfile::Ucd2 &&
+        (ui.countdown || camera.capturing() || camera.work() != CameraWork::None || camera.linkBusy())) {
+        notice("Camera busy");
+        return;
+    }
+    Preferences settings;
+    if (!settings.begin("stick-ui", false) || settings.putUChar("profile", ui.cursor) != 1) {
+        notice("Could not save mode");
+        return;
+    }
+    settings.end();
+    notice("Restarting Stick...");
+    screen.draw(ui, camera, millis());
+    delay(300);
+    ESP.restart();
 }
 
 void startTimer() {
@@ -93,6 +140,9 @@ void selectMenu() {
             openPage(RemotePage::Info);
             camera.refreshInfo();
             break;
+        case ProfileMenuIndex:
+            openProfiles();
+            break;
     }
 }
 
@@ -131,7 +181,9 @@ void selectImage() {
 void buttonA() {
     switch (ui.page) {
         case RemotePage::Home:
-            if (ui.countdown) ui.countdown = 0;
+            if (ui.profile == RemoteProfile::MiniHid) {
+                notice(mini_hid::sendWake() ? "Wake press sent" : "Wake not available");
+            } else if (ui.countdown) ui.countdown = 0;
             else if (camera.link() == CameraLink::Offline || camera.link() == CameraLink::Scanning) startConnection(false);
             else if (camera.work() == CameraWork::None && camera.ready()) {
                 if (ui.selfTimer && camera.mode() == CameraMode::Photo && cameraIdle()) startTimer();
@@ -173,6 +225,9 @@ void buttonA() {
         case RemotePage::Info:
             camera.refreshInfo();
             break;
+        case RemotePage::Profiles:
+            applyProfile();
+            break;
     }
 }
 
@@ -180,19 +235,22 @@ void buttonB() {
     uint8_t count = 0;
     switch (ui.page) {
         case RemotePage::Home:
-            if (cameraIdle() && !ui.countdown) {
+            if (ui.profile == RemoteProfile::MiniHid) {
+                if (!ui.hid.linked) notice(mini_hid::advertise() ? "Advertising" : "Broadcast failed");
+            } else if (cameraIdle() && !ui.countdown) {
                 const auto current = static_cast<uint8_t>(camera.mode());
                 openPage(RemotePage::Modes, current < CameraModeCount ? (current + 1) % CameraModeCount : 0);
             }
             return;
         case RemotePage::Modes: count = CameraModeCount; break;
-        case RemotePage::Menu: count = 5; break;
+        case RemotePage::Menu: count = MainMenuCount; break;
         case RemotePage::Image: count = static_cast<uint8_t>(ImageOption::Count); break;
         case RemotePage::EditImage: count = imageControl(ui.edit).count; break;
         case RemotePage::Camera: count = 3; break;
         case RemotePage::Power: count = camera.ready() ? 3 : 2; break;
         case RemotePage::ConfirmOff: count = 2; break;
         case RemotePage::Info: return;
+        case RemotePage::Profiles: count = static_cast<uint8_t>(RemoteProfile::Count); break;
     }
     ui.cursor = (ui.cursor + 1) % count;
 }
@@ -200,7 +258,8 @@ void buttonB() {
 void holdB() {
     switch (ui.page) {
         case RemotePage::Home:
-            if (!ui.countdown && !camera.capturing() && camera.work() == CameraWork::None) openPage(RemotePage::Menu);
+            if (ui.profile == RemoteProfile::MiniHid) openProfiles();
+            else if (!ui.countdown && !camera.capturing() && camera.work() == CameraWork::None) openPage(RemotePage::Menu);
             break;
         case RemotePage::Modes:
         case RemotePage::Menu: openPage(RemotePage::Home); break;
@@ -210,6 +269,7 @@ void holdB() {
         case RemotePage::Power: openPage(RemotePage::Menu, 3); break;
         case RemotePage::ConfirmOff: openPage(RemotePage::Power); break;
         case RemotePage::Info: openPage(RemotePage::Menu, 4); break;
+        case RemotePage::Profiles: closeProfiles(); break;
     }
 }
 
@@ -251,7 +311,8 @@ void updatePower() {
     }
     if (now - lastActivity >= AUTO_SLEEP_TIMEOUT_MS && camera.link() != CameraLink::Connecting) {
         lastActivity = now;
-        camera.disconnect();
+        if (ui.profile == RemoteProfile::MiniHid) mini_hid::stop();
+        else camera.disconnect();
         M5.Power.powerOff();
     }
 }
@@ -259,6 +320,10 @@ void updatePower() {
 void handleSerial(const char* command) {
     if (!*command) return;
     wakeScreen();
+    if (ui.profile == RemoteProfile::MiniHid) {
+        Serial.println("[MINI-HID] Hold B to select the UCD2 profile for camera commands.");
+        return;
+    }
     if (!strcmp(command, "auth")) camera.checkAuthorization();
     else if (!strcmp(command, "secure")) camera.checkEncryption();
     else if (!strcmp(command, "info")) camera.refreshInfo();
@@ -326,6 +391,17 @@ void syncPage(bool wasReady, CameraMode previousMode) {
         if (ui.page == RemotePage::Image) camera.getImageOptions();
     }
 }
+
+void updateMiniHid() {
+    mini_hid::update();
+    const uint32_t now = millis();
+    if (now - lastHidPoll < 50) return;
+    lastHidPoll = now;
+    const auto status = mini_hid::status();
+    if (status.advertising != ui.hid.advertising || status.linked != ui.hid.linked ||
+        status.secure != ui.hid.secure || status.subscribed != ui.hid.subscribed) wakeScreen();
+    ui.hid = status;
+}
 }  // namespace
 
 void setup() {
@@ -334,22 +410,34 @@ void setup() {
     Serial.begin(115200);
     M5.Display.setBrightness(LCD_ACTIVE_BRIGHTNESS);
     screen.begin();
+    ui.profile = loadProfile();
     lastActivity = millis();
     ui.stickBattery = M5.Power.getBatteryLevel();
     lastBatteryRead = millis();
-    screen.draw(ui, camera, lastBatteryRead);
-    camera.begin();
+    if (ui.profile == RemoteProfile::MiniHid) {
+        mini_hid::begin();
+        ui.hid = mini_hid::status();
+    } else {
+        camera.begin();
+    }
+    screen.draw(ui, camera, millis());
 }
 
 void loop() {
     M5.update();
-    const bool wasReady = camera.ready();
-    const CameraMode previousMode = camera.mode();
-    camera.update();
-    syncPage(wasReady, previousMode);
+    if (ui.profile == RemoteProfile::MiniHid) {
+        updateMiniHid();
+    } else {
+        const bool wasReady = camera.ready();
+        const CameraMode previousMode = camera.mode();
+        camera.update();
+        syncPage(wasReady, previousMode);
+    }
     updateButtons();
-    updateCountdown();
-    checkShake();
+    if (ui.profile == RemoteProfile::Ucd2) {
+        updateCountdown();
+        checkShake();
+    }
     updateSerial();
     updatePower();
 

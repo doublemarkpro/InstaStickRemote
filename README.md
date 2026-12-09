@@ -2,6 +2,14 @@
 
 用 M5Stack StickS3 的两颗操作键和 135×240 竖屏控制 Insta360 Ace Pro 3。固件通过 `BE80/BE81/BE82` 使用 UCD2 协议，依据相机固件 `v1.0.161` 的实测记录实现。
 
+## 一次烧录，两种 BLE 模式
+
+烧录 **`m5stack-sticks3`** 后，首次启动进入 **UCD2 remote** 主模式，用于拍摄、参数调节与 ORBIT 关机唤醒。**Mini HID** 是配对与亮屏实验入口，由相机从遥控器菜单主动连入 Stick。
+
+1. 在 UCD2 首页停止拍摄，**长按 B** 打开菜单。用 B 选 **BLE Profile**，按 A 进入。
+2. 在 **BLE PROFILE** 页，**短按 B** 切换选中项，**短按 A** 应用，**长按 B** 返回。带 `NOW` 的行是当前模式。
+3. 选中另一模式后，Stick 保存选项并重启。下次开机沿用所选模式。要从 Mini HID 切回主模式，在 Mini HID 首页长按 B，再选 **UCD2 remote**。
+
 ## 操作
 
 | 界面 | A 短按（正面） | B 短按（侧面） | B 长按约 0.8 秒 |
@@ -11,6 +19,8 @@
 | 连续拍摄中 | 停止拍摄 | — | — |
 | 自拍倒计时 | 取消 | — | — |
 | 离线 | 扫描并重连 | — | 菜单 |
+| BLE Profile | 应用选中模式 | 下一种模式 | 返回 |
+| Mini HID 首页 | 已绑定并订阅时发送亮屏候选 | 未连接时启动广播 | BLE Profile |
 
 - **Modes** 可选普通录像、普通拍照、PureVideo、FreeFrame、延时摄影、移动延时、循环录影、慢动作、间隔拍照和星空延时。
 - **Image** 显示当前模式的拍摄参数。普通录像可以调整清晰变焦、变焦倍率、FOV、Active HDR、防抖等级和色彩。EV 的原始值可通过串口写入。
@@ -22,13 +32,27 @@ Stick 的独立电源键保留硬件电源功能。空闲 15 秒关闭背光，�
 
 主模式界面采用 [StickS3 设计稿](docs/design/StickS3-UCD2-Concept-v1.png) 的深色布局。录像页显示机身上报的计时和脉冲红点。停止过程中显示等待指示，收到已保存文件的证据后才显示 `SAVED`。远程开机页依次显示预扫描、ORBIT 广播、广播后扫描、蓝牙连接和同步，成功后回到拍摄首页。
 
+## 运行界面
+
+以下画面是用固件的 `RemoteUI` 绘图代码在桌面 M5GFX 中运行后，直接抓取的 **135×240** 帧。相机连接、电量、媒体与计时采用测试值，配对、收发和亮屏效果仍需在板子上验证。
+
+| 长按 B 后，选 BLE Profile | 选 Mini HID，按 A 切换 | Mini HID 广播中 | 屏幕确认绑定和订阅后可按 A |
+| --- | --- | --- | --- |
+| ![主菜单的 BLE Profile](docs/screens/ble-profile-menu.png) | ![BLE 模式选择](docs/screens/ble-profiles.png) | ![Mini HID 正在广播](docs/screens/mini-advertising.png) | ![Mini HID 已具备亮屏测试条件](docs/screens/mini-subscribed.png) |
+
+在 Mini HID 首页长按 B 后，会回到同一个 [BLE Profile 模式页](docs/screens/mini-return.png)。选择 **UCD2 remote** 并按 A，即可重启回到主模式。
+
+| 主模式拍摄首页 | 录像计时 | 保存确认 | ORBIT 唤醒 |
+| --- | --- | --- | --- |
+| ![主模式拍摄首页](docs/screens/ucd2-home.png) | ![录像计时](docs/screens/ucd2-recording.png) | ![视频保存确认](docs/screens/ucd2-saved.png) | ![ORBIT 广播](docs/screens/ucd2-waking.png) |
+
 ## 编译和串口
 
 在项目目录运行 `pio run -e m5stack-sticks3`。烧录可使用 VS Code 的 PlatformIO **Upload** 或 `pio run -e m5stack-sticks3 -t upload`。用 `pio device monitor -b 115200` 打开串口，开启换行后可发送以下指令。
 
-[下载 2026-12-09 UCD2 主模式固件](firmware/InstaStickRemote-StickS3-UCD2-2026-12-09.bin)。这是 ESP32-S3 应用镜像，适用于本项目布局的 `0x10000` 应用分区。首次刷入建议执行上面的 PlatformIO 烧录命令，写入完整的启动组件和应用。
+[下载 UCD2 和 Mini HID 合并固件](firmware/InstaStickRemote-StickS3-UCD2-MiniHID-2026-12-09.bin)。这是 ESP32-S3 应用镜像，适用于本项目布局的 `0x10000` 应用分区。首次刷入建议执行上面的 PlatformIO 烧录命令，写入完整的启动组件和应用。
 
-该镜像已通过 `m5stack-sticks3` 编译和 ESP32-S3 镜像校验。SHA-256 为 `4c39142c1124ada5bf5cc5f6551bda52b738abf2f3ae81d53b3b78d468a42902`。
+该镜像已通过 `m5stack-sticks3` 编译和 ESP32-S3 镜像校验。SHA-256 为 `04342da69dfd3ae50885f9c80b1d3cd37d3ba49deb79298291ab7fc85ee800da`。
 
 | 串口指令 | 操作 |
 | --- | --- |
@@ -43,3 +67,12 @@ Stick 的独立电源键保留硬件电源功能。空闲 15 秒关闭背光，�
 1. **操作和排版**。确认正面 A、侧面 B 和长按返回，检查 135×240 屏幕回显的模式、参数与设备信息。
 2. **拍摄和落盘**。普通录像期间核对计时与红点。停录后观察等待动效及 `SAVED` 对勾，再核对相册。普通拍照也检查一次。
 3. **远程关机与开机回连**。先在相机开启蓝牙唤醒。用 Stick 的 `Power off` 关机，再选 `Wake camera`。核对广播、扫描、连接、同步以及回连后是否能拍摄。准备一次相机不响应的测试，观察超时是否回到离线页。
+4. **模式切换和记忆**。用菜单切换两次，观察重启是否进入所选模式。断电再开机核对模式记忆，切回 UCD2 后检查原来保存的相机能否回连。
+
+## Mini HID 配对与亮屏实验
+
+在 **BLE Profile** 中选 **Mini HID**。重启后 Stick 广播 **Insta360 Mini Remote** 约 120 秒。在相机的遥控器菜单搜索并连接。未连接时短按 B 可重新发起广播。
+
+串口（115200）分别记录连入、安全请求、加密与绑定、Report Map（`2A4B`）读取和 CCCD。屏幕显示 **Bond + ENC OK**、**Wake CCCD OK** 后，让相机自动熄屏，短按正面 A 一次，观察机身屏幕和相册。A 发送标准 HID `System Wake Up` 候选的按下与释放。该报告和 PnP ID 均为实验值，Ace Pro 3 的绑定及亮屏效果待实机验证。
+
+Android Lab 已实测 `3 → 12` 可拍照亮屏并删除测试照，`3 → 6` 两次仍有照片落盘。 [Android Lab 实测记录](https://github.com/doublemarkpro/AcePro3RemoteAndroid/blob/main/docs/FEATURES_AND_PROTOCOL.md#2026-12-08-拍摄亮屏与取消实测)
