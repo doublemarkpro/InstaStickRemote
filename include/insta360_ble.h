@@ -11,6 +11,7 @@
 
 enum class CameraLink : uint8_t { Offline, Scanning, Waking, Connecting, Syncing, Ready };
 enum class CameraWork : uint8_t { None, Switching, Starting, Stopping, Photo, PowerOff };
+enum class CameraMedia : uint8_t { None, Photo, Video };
 enum class CameraToggle : uint16_t { Mute = 14, Wake = 97, Grid = 128 };
 enum class ImageOption : uint8_t { Clarity, Zoom, Fov, Hdr, Stabilization, Color, Ev, Resolution, WhiteBalance, Field26, Count };
 
@@ -28,6 +29,13 @@ struct CameraInfo {
     int8_t grid = -1;
 };
 
+struct CameraSave {
+    CameraMedia media;
+    uint32_t at;
+
+    constexpr CameraSave(CameraMedia media = CameraMedia::None, uint32_t at = 0) : media(media), at(at) {}
+};
+
 class Insta360BLE {
 public:
     void begin();
@@ -40,6 +48,11 @@ public:
     CameraWork work() const { return work_; }
     CameraMode mode() const { return mode_; }
     bool ready() const { return link_ == CameraLink::Ready; }
+    bool scanningAfterWake() const { return link_ == CameraLink::Scanning && wakeRetryScan_; }
+    bool linkBusy() const {
+        return tryWake_ || scanningAfterWake() || link_ == CameraLink::Waking ||
+               link_ == CameraLink::Connecting || link_ == CameraLink::Syncing;
+    }
     bool captureKnown() const { return captureState_ >= 0; }
     bool capturing() const { return captureState_ > 0; }
     bool continuousCapture() const { return capturing() && captureState_ != 4 && mode_ != CameraMode::Photo; }
@@ -47,6 +60,7 @@ public:
     const char* deviceLabel() const { return cameraLabel_[0] ? cameraLabel_ : "ACE PRO 3"; }
     const CameraInfo& info() const { return info_; }
     const char* feedback() const;
+    const CameraSave& lastSave() const { return lastSave_; }
 
     void selectMode(CameraMode mode);
     void shutter();
@@ -79,6 +93,10 @@ private:
         bool hasService;
         char name[24];
     };
+    struct ConnectionResult {
+        NimBLERemoteCharacteristic* tx = nullptr;
+        uint16_t connection = BLE_HS_CONN_HANDLE_NONE;
+    };
     struct Notification {
         uint16_t connection;
         uint16_t size;
@@ -93,6 +111,9 @@ private:
     void beginScan(uint32_t duration);
     bool isCandidate(const Candidate& candidate) const;
     void connect(const Candidate& candidate);
+    static void connectTask(void* context);
+    ConnectionResult subscribeCamera();
+    void acceptConnection(const ConnectionResult& result);
     void startWakeBroadcast();
     void resetLink();
     void saveCameraTarget();
@@ -126,6 +147,8 @@ private:
     uint16_t connection_ = BLE_HS_CONN_HANDLE_NONE;
     QueueHandle_t candidates_ = nullptr;
     QueueHandle_t notifications_ = nullptr;
+    QueueHandle_t connectionResults_ = nullptr;
+    Candidate connectionCandidate_{};
     ucd2::Receiver receiver_;
     Ucd2Crypto crypto_;
     Preferences prefs_;
@@ -156,7 +179,8 @@ private:
     uint32_t startModeRevision_ = 0;
     uint16_t captureCommand_ = 0;
     bool captureAck_ = false;
-    bool captureSaved_ = false;
+    CameraMedia captureSaved_ = CameraMedia::None;
+    CameraSave lastSave_{};
     bool captureRejected_ = false;
     bool powerAccepted_ = false;
     bool queryMode_ = false;

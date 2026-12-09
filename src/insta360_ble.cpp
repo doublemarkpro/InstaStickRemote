@@ -52,6 +52,14 @@ String stringField(View body, uint32_t field) {
     return String(reinterpret_cast<const char*>(bytes.data), bytes.size);
 }
 
+CameraMedia mediaType(String path) {
+    if (!path.startsWith("/")) return CameraMedia::None;
+    path.toLowerCase();
+    if (path.endsWith(".mp4") || path.endsWith(".insv")) return CameraMedia::Video;
+    if (path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".dng")) return CameraMedia::Photo;
+    return CameraMedia::None;
+}
+
 uint64_t numberField(View body, uint32_t field) {
     uint64_t value = 0;
     pb::getVarint(body, field, value);
@@ -93,7 +101,8 @@ void Insta360BLE::begin() {
 
     candidates_ = xQueueCreate(8, sizeof(Candidate));
     notifications_ = xQueueCreate(16, sizeof(Notification));
-    if (!candidates_ || !notifications_) {
+    connectionResults_ = xQueueCreate(1, sizeof(ConnectionResult));
+    if (!candidates_ || !notifications_ || !connectionResults_) {
         show("BLE memory error");
         autoScan_ = false;
         return;
@@ -112,7 +121,7 @@ void Insta360BLE::begin() {
 }
 
 void Insta360BLE::beginScan(uint32_t duration) {
-    if (!candidates_ || !notifications_) return;
+    if (!candidates_ || !notifications_ || !connectionResults_) return;
     auto* scan = NimBLEDevice::getScan();
     scan->stop();
     scan->clearResults();
@@ -158,6 +167,8 @@ void Insta360BLE::connect(const Candidate& candidate) {
     link_ = CameraLink::Connecting;
     tryWake_ = false;
     wakeRetryScan_ = false;
+    connectionCandidate_ = candidate;
+    xQueueReset(notifications_);
     if (!client_) {
         client_ = NimBLEDevice::createClient();
         if (client_) {
@@ -165,23 +176,46 @@ void Insta360BLE::connect(const Candidate& candidate) {
             client_->setConnectTimeout(3);
         }
     }
-    if (client_ && client_->connect(NimBLEAddress(candidate.address))) {
-        auto* service = client_->getService(INSTA_SERVICE_UUID_PRIMARY);
-        if (service) {
-            auto* tx = service->getCharacteristic(INSTA_WRITE_UUID_PRIMARY);
-            auto* rx = service->getCharacteristic(INSTA_NOTIFY_UUID_PRIMARY);
-            connection_ = client_->getConnId();
-            xQueueReset(notifications_);
-            if (tx && tx->canWrite() && rx && rx->canNotify() && rx->getDescriptor(NimBLEUUID(uint16_t(0x2902))) &&
-                rx->subscribe(true, notify, true)) {
-                writeChar_ = tx;
-                link_ = CameraLink::Syncing;
-                syncStep_ = 1;
-                if (candidate.name[0]) snprintf(cameraLabel_, sizeof(cameraLabel_), "%.9s", candidate.name);
-                Serial.printf("[BLE] Subscribed, MTU %u\n", client_->getMTU());
-                return;
-            }
-        }
+    show("Connecting");
+    if (!client_ || xTaskCreate(connectTask, "camera-connect", 6144, this, 1, nullptr) != pdPASS) {
+        acceptConnection({});
+    }
+}
+
+void Insta360BLE::connectTask(void* context) {
+    auto& camera = *static_cast<Insta360BLE*>(context);
+    const ConnectionResult result = camera.subscribeCamera();
+    xQueueSend(camera.connectionResults_, &result, 0);
+    vTaskDelete(nullptr);
+}
+
+Insta360BLE::ConnectionResult Insta360BLE::subscribeCamera() {
+    // NimBLE 1.x connects and discovers synchronously. The loop adopts the result
+    // so drawing and button polling can continue during those calls.
+    ConnectionResult result;
+    if (!client_->connect(NimBLEAddress(connectionCandidate_.address))) return result;
+    auto* service = client_->getService(INSTA_SERVICE_UUID_PRIMARY);
+    if (!service) return result;
+    auto* tx = service->getCharacteristic(INSTA_WRITE_UUID_PRIMARY);
+    auto* rx = service->getCharacteristic(INSTA_NOTIFY_UUID_PRIMARY);
+    if (tx && tx->canWrite() && rx && rx->canNotify() && rx->getDescriptor(NimBLEUUID(uint16_t(0x2902))) &&
+        rx->subscribe(true, notify, true)) {
+        result.tx = tx;
+        result.connection = client_->getConnId();
+    }
+    return result;
+}
+
+void Insta360BLE::acceptConnection(const ConnectionResult& result) {
+    const Candidate& candidate = connectionCandidate_;
+    if (result.tx && client_->isConnected()) {
+        writeChar_ = result.tx;
+        connection_ = result.connection;
+        link_ = CameraLink::Syncing;
+        syncStep_ = 1;
+        if (candidate.name[0]) snprintf(cameraLabel_, sizeof(cameraLabel_), "%.9s", candidate.name);
+        Serial.printf("[BLE] Subscribed, MTU %u\n", client_->getMTU());
+        return;
     }
     rejectedAddress_ = NimBLEAddress(candidate.address).toString().c_str();
     rejectedUntil_ = millis() + 4500;
@@ -235,6 +269,7 @@ void Insta360BLE::resetLink() {
     info_ = {};
     captureState_ = -1;
     captureSeconds_ = 0;
+    lastSave_ = {};
     syncStep_ = 0;
     sequence_ = 0;
     msgId_ = 0;
@@ -245,10 +280,11 @@ void Insta360BLE::resetLink() {
 }
 
 void Insta360BLE::disconnect() {
+    if (link_ == CameraLink::Connecting) return;
     autoScan_ = false;
     tryWake_ = false;
     wakeRetryScan_ = false;
-    if (candidates_ && notifications_) {
+    if (candidates_ && notifications_ && connectionResults_) {
         NimBLEDevice::getScan()->stop();
         if (link_ == CameraLink::Waking) NimBLEDevice::getAdvertising()->stop();
     }
@@ -256,6 +292,7 @@ void Insta360BLE::disconnect() {
 }
 
 void Insta360BLE::reconnect() {
+    if (linkBusy()) return;
     if (ready() && !guardIdle()) return;
     disconnect();
     autoScan_ = true;
@@ -298,10 +335,16 @@ void Insta360BLE::startWakeBroadcast() {
     }
     link_ = CameraLink::Waking;
     linkDeadline_ = millis() + 5000;
+    show("ORBIT broadcast");
 }
 
 void Insta360BLE::updateLink() {
     const uint32_t now = millis();
+    if (link_ == CameraLink::Connecting) {
+        ConnectionResult result;
+        if (xQueueReceive(connectionResults_, &result, 0) == pdTRUE) acceptConnection(result);
+        return;
+    }
     if (link_ == CameraLink::Syncing || ready()) {
         if (client_->isConnected()) return;
         const bool shuttingDown = work_ == CameraWork::PowerOff && powerAccepted_;
@@ -335,6 +378,7 @@ void Insta360BLE::updateLink() {
         NimBLEDevice::getAdvertising()->stop();
         wakeRetryScan_ = true;
         beginScan(15000);
+        if (scanningAfterWake()) show("Scanning after ORBIT");
     } else if (link_ == CameraLink::Offline && autoScan_ && reached(now, nextScanAt_)) {
         beginScan(5000);
     }
@@ -352,7 +396,7 @@ void Insta360BLE::saveCameraTarget() {
 }
 
 void Insta360BLE::update() {
-    processNotifications();
+    if (link_ != CameraLink::Connecting) processNotifications();
     updateLink();
     updateRequests();
 }
@@ -520,7 +564,8 @@ void Insta360BLE::shutter() {
     work_ = capturing() ? CameraWork::Stopping : (spec->start == 3 ? CameraWork::Photo : CameraWork::Starting);
     captureCommand_ = work_ == CameraWork::Stopping ? spec->stop : spec->start;
     captureAck_ = false;
-    captureSaved_ = false;
+    captureSaved_ = CameraMedia::None;
+    lastSave_ = {};
     captureRejected_ = false;
     startCaptureRevision_ = captureRevision_;
     Bytes fields;
@@ -716,10 +761,10 @@ void Insta360BLE::onReply(Reply reply, View body) {
             View video;
             if (captureCommand_ == 5 && pb::getBytes(body, 1, video)) {
                 const String path = stringField(video, 1);
-                if (path.length() && path[0] == '/') {
+                if (path.startsWith("/")) {
                     Serial.printf("[UCD2] Saved video %s (%llu bytes)\n", path.c_str(),
                                   static_cast<unsigned long long>(numberField(video, 2)));
-                    captureSaved_ = true;
+                    captureSaved_ = mediaType(path);
                     setCaptureState(0, 0);
                 }
             }
@@ -871,9 +916,12 @@ void Insta360BLE::onEvent(uint16_t code, View body) {
         case 8201: {
             if (work_ == CameraWork::Starting && numberField(body, 1) == 2) captureRejected_ = true;
             View video;
-            if (work_ == CameraWork::Stopping && pb::getBytes(body, 2, video) && stringField(video, 1).startsWith("/")) {
-                captureSaved_ = true;
-                setCaptureState(0, 0);
+            if (work_ == CameraWork::Stopping && pb::getBytes(body, 2, video)) {
+                const String path = stringField(video, 1);
+                if (path.startsWith("/")) {
+                    captureSaved_ = mediaType(path);
+                    setCaptureState(0, 0);
+                }
             }
             if (work_ == CameraWork::None && capturing()) {
                 pollAt_ = millis();
@@ -897,9 +945,8 @@ void Insta360BLE::onEvent(uint16_t code, View body) {
             String path = stringField(media, 1);
             if (!path.length()) break;
             Serial.printf("[UCD2] Media saved %s\n", path.c_str());
-            path.toLowerCase();
-            if (work_ == CameraWork::Photo && (path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".dng"))) {
-                captureSaved_ = true;
+            if (work_ == CameraWork::Photo && mediaType(path) == CameraMedia::Photo) {
+                captureSaved_ = CameraMedia::Photo;
                 completeCaptureIfConfirmed();
             }
             break;
@@ -947,10 +994,13 @@ void Insta360BLE::completeCaptureIfConfirmed() {
     if (work_ == CameraWork::Starting) {
         if (captureRejected_) finishWork("Capture rejected");
         else if (freshStatus && continuousCapture()) finishWork("Capture started");
-    } else if (work_ == CameraWork::Stopping && (captureSaved_ || (freshStatus && captureState_ == 0))) {
-        finishWork(captureSaved_ ? "Video saved" : "Capture stopped");
-    } else if (work_ == CameraWork::Photo && captureSaved_) {
+    } else if (work_ == CameraWork::Stopping && (captureSaved_ != CameraMedia::None || (freshStatus && captureState_ == 0))) {
+        if (captureSaved_ != CameraMedia::None) lastSave_ = {captureSaved_, millis()};
+        finishWork(captureSaved_ == CameraMedia::Video ? "Video saved" :
+                   captureSaved_ == CameraMedia::Photo ? "Photo saved" : "Capture stopped");
+    } else if (work_ == CameraWork::Photo && captureSaved_ == CameraMedia::Photo) {
         // The camera can still report state 4 until its final idle notification.
+        lastSave_ = {CameraMedia::Photo, millis()};
         finishWork("Photo saved");
     }
 }

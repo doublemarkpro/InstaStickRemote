@@ -31,15 +31,23 @@ const ImageControl& imageControl(ImageOption option);
 class RemoteUI {
 public:
     void begin();
-    void draw(const RemoteUIState& state, const Insta360BLE& camera);
+    void draw(const RemoteUIState& state, const Insta360BLE& camera, uint32_t now);
+    bool animated(const RemoteUIState& state, const Insta360BLE& camera, uint32_t now) const;
 
 private:
     void drawHome(const RemoteUIState& state, const Insta360BLE& camera);
     void drawList(const RemoteUIState& state, const Insta360BLE& camera);
     void drawInfo(const RemoteUIState& state, const Insta360BLE& camera);
+    void drawLink(const Insta360BLE& camera);
+    void drawCapture(const Insta360BLE& camera);
+    void drawSaved(const CameraSave& saved);
     void text(const String& value, int x, int y, uint16_t color, int font = 2, bool centered = false);
-    void footer(const char* top, const char* bottom = "");
-    void row(uint8_t row, const char* label, const String& value, bool selected);
+    void heading(const String& value, int y, uint16_t color);
+    void footer(const char* a, const char* b = "", const char* note = "");
+    void row(int y, const char* label, const String& value, bool selected, uint8_t icon);
 
     M5Canvas canvas_{&M5.Display};
+    CameraLink shownLink_ = CameraLink::Offline;
+    uint32_t linkAt_ = 0;
+    uint32_t now_ = 0;
 };

@@ -12,11 +12,13 @@ RemoteUIState ui;
 
 uint32_t lastActivity = 0;
 uint32_t lastDraw = 0;
+uint32_t lastBatteryRead = 0;
 uint32_t lastShake = 0;
 uint32_t countdownStart = 0;
 uint32_t aPressStart = 0;
 bool bHoldHandled = false;
 bool screenAwake = true;
+bool followConnection = false;
 int32_t clockOffset = 0;
 
 void openPage(RemotePage page, uint8_t cursor = 0) {
@@ -94,6 +96,13 @@ void selectMenu() {
     }
 }
 
+void startConnection(bool wake) {
+    if (camera.linkBusy()) return;
+    if (wake) camera.wakeCamera();
+    else camera.reconnect();
+    followConnection = camera.link() == CameraLink::Scanning;
+}
+
 void selectPower() {
     if (camera.ready() && ui.cursor == 0) {
         openPage(RemotePage::ConfirmOff);
@@ -102,8 +111,7 @@ void selectPower() {
     } else {
         const bool wake = !camera.ready() && ui.cursor == 0;
         openPage(RemotePage::Home);
-        if (wake) camera.wakeCamera();
-        else camera.reconnect();
+        startConnection(wake);
     }
 }
 
@@ -124,7 +132,7 @@ void buttonA() {
     switch (ui.page) {
         case RemotePage::Home:
             if (ui.countdown) ui.countdown = 0;
-            else if (camera.link() == CameraLink::Offline || camera.link() == CameraLink::Scanning) camera.reconnect();
+            else if (camera.link() == CameraLink::Offline || camera.link() == CameraLink::Scanning) startConnection(false);
             else if (camera.work() == CameraWork::None && camera.ready()) {
                 if (ui.selfTimer && camera.mode() == CameraMode::Photo && cameraIdle()) startTimer();
                 else camera.shutter();
@@ -231,7 +239,8 @@ void updateButtons() {
 
 void updatePower() {
     const uint32_t now = millis();
-    if (camera.capturing() || camera.work() != CameraWork::None || ui.countdown) {
+    if (followConnection && (camera.ready() || camera.link() == CameraLink::Offline)) followConnection = false;
+    if (camera.capturing() || camera.work() != CameraWork::None || followConnection || ui.countdown) {
         if (!screenAwake) wakeScreen();
         lastActivity = now;
         return;
@@ -240,7 +249,7 @@ void updatePower() {
         screenAwake = false;
         M5.Display.setBrightness(0);
     }
-    if (now - lastActivity >= AUTO_SLEEP_TIMEOUT_MS) {
+    if (now - lastActivity >= AUTO_SLEEP_TIMEOUT_MS && camera.link() != CameraLink::Connecting) {
         lastActivity = now;
         camera.disconnect();
         M5.Power.powerOff();
@@ -327,7 +336,8 @@ void setup() {
     screen.begin();
     lastActivity = millis();
     ui.stickBattery = M5.Power.getBatteryLevel();
-    screen.draw(ui, camera);
+    lastBatteryRead = millis();
+    screen.draw(ui, camera, lastBatteryRead);
     camera.begin();
 }
 
@@ -344,10 +354,13 @@ void loop() {
     updatePower();
 
     const uint32_t now = millis();
-    if (screenAwake && now - lastDraw >= 100) {
+    if (screenAwake && now - lastDraw >= (screen.animated(ui, camera, now) ? 50 : 100)) {
         lastDraw = now;
-        if (ui.page == RemotePage::Info) ui.stickBattery = M5.Power.getBatteryLevel();
-        screen.draw(ui, camera);
+        if (ui.page == RemotePage::Info && now - lastBatteryRead >= 1000) {
+            ui.stickBattery = M5.Power.getBatteryLevel();
+            lastBatteryRead = now;
+        }
+        screen.draw(ui, camera, now);
     }
     delay(10);
 }
