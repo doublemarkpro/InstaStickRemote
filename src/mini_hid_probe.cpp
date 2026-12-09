@@ -1,4 +1,5 @@
 #include "mini_hid_probe.h"
+#include "camera_wake.h"
 
 #include <Arduino.h>
 #include <NimBLEDevice.h>
@@ -24,10 +25,40 @@ uint8_t reportMap[] = {
 
 std::atomic<uint16_t> peer{kDisconnected};
 std::atomic<uint16_t> wakeSubscriber{kDisconnected};
+std::atomic<uint32_t> linkGeneration{0};
 NimBLECharacteristic* wakeReport = nullptr;
 NimBLEServer* hidServer = nullptr;
 uint16_t pressedPeer = kDisconnected;
+uint32_t pressedGeneration = 0;
 uint32_t releaseAt = 0;
+
+// The Arduino loop owns advertising and wake transitions. GAP callbacks only publish link state.
+enum class WakePhase { Idle, Disconnecting, Broadcasting };
+WakePhase phase = WakePhase::Idle;
+uint32_t phaseDeadline = 0;
+uint32_t retryAdvertisingAt = 0;
+String cameraSuffix;
+bool enabled = false;
+bool miniPacketInstalled = false;
+bool wakeFailed = false;
+
+bool reached(uint32_t now, uint32_t deadline) {
+    return static_cast<int32_t>(now - deadline) >= 0;
+}
+
+bool startOrbit() {
+    miniPacketInstalled = false;
+    if (!camera_wake::startOrbit(cameraSuffix)) {
+        phase = WakePhase::Idle;
+        wakeFailed = true;
+        Serial.println("[MINI-HID] ORBIT broadcast failed");
+        return false;
+    }
+    phase = WakePhase::Broadcasting;
+    phaseDeadline = millis() + camera_wake::OrbitDurationMs;
+    Serial.println("[MINI-HID] ORBIT wake broadcast started");
+    return true;
+}
 
 bool paired(uint16_t handle) {
     ble_gap_conn_desc connection{};
@@ -39,6 +70,7 @@ class ConnectionLog : public NimBLEServerCallbacks {
     void onConnect(NimBLEServer*, ble_gap_conn_desc* connection) override {
         const uint16_t handle = connection->conn_handle;
         wakeSubscriber = kDisconnected;
+        ++linkGeneration;
         peer = handle;
         Serial.printf("[MINI-HID] Connected handle=%u bonded=%u encrypted=%u\n",
                       handle, connection->sec_state.bonded, connection->sec_state.encrypted);
@@ -104,44 +136,105 @@ AttributeLog attributeLog;
 namespace mini_hid {
 
 bool advertise() {
-    if (!wakeReport || peer != kDisconnected) return false;
+    if (!enabled || phase != WakePhase::Idle || peer != kDisconnected) return false;
     auto* advertising = NimBLEDevice::getAdvertising();
-    const bool started = advertising->isAdvertising() || advertising->start(120, [](NimBLEAdvertising*) {
-        Serial.println("[MINI-HID] Advertising window ended");
-    });
+    if (miniPacketInstalled && advertising->isAdvertising()) return true;
+    // Both profiles use the one legacy advertiser. Restore the connectable HID payload after ORBIT.
+    retryAdvertisingAt = millis() + 2000;
+    if (advertising->isAdvertising() && !advertising->stop()) return false;
+    NimBLEAdvertisementData packet;
+    packet.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
+    packet.setCompleteServices(NimBLEUUID(uint16_t{0x1812}));
+    packet.setName(kRemoteName);
+    advertising->setAdvertisementType(BLE_GAP_CONN_MODE_UND);
+    advertising->setMinInterval(0);
+    advertising->setMaxInterval(0);
+    advertising->setScanResponse(false);
+    // Let update() reload our custom payload after expiry or a NimBLE host reset.
+    const bool started = camera_wake::setAdvertisementData(packet) && advertising->start(120);
+    miniPacketInstalled = started;
+    if (started) retryAdvertisingAt = 0;
     Serial.printf("[MINI-HID] Advertising %s: %s / 1812\n", started ? "active" : "failed", kRemoteName);
     return started;
 }
 
-bool sendWake() {
+WakeResult sendWake() {
+    if (!enabled) return WakeResult::Failed;
+    if (phase != WakePhase::Idle || pressedPeer != kDisconnected) return WakeResult::Busy;
+    wakeFailed = false;
+    const uint32_t generation = linkGeneration;
     const uint16_t handle = peer;
-    if (!wakeReport || pressedPeer != kDisconnected || wakeSubscriber != handle || !paired(handle)) {
-        Serial.println("[MINI-HID] Wake not sent: encryption, bond and wake CCCD required");
-        return false;
+    if (wakeSubscriber == handle && paired(handle)) {
+        const uint8_t press = 1;
+        wakeReport->notify(&press, 1);
+        pressedPeer = handle;
+        pressedGeneration = generation;
+        releaseAt = millis() + 80;
+        Serial.println("[MINI-HID] Wake press submitted");
+        return WakeResult::Hid;
     }
-    const uint8_t press = 1;
-    wakeReport->notify(&press, 1);
-    pressedPeer = handle;
-    releaseAt = millis() + 80;
-    Serial.println("[MINI-HID] Wake press submitted");
-    return true;
+    if (cameraSuffix.isEmpty()) return WakeResult::NoTarget;
+    auto* advertising = NimBLEDevice::getAdvertising();
+    if (!advertising->stop()) {
+        wakeFailed = true;
+        return WakeResult::Failed;
+    }
+    uint16_t current = peer;
+    if (current == kDisconnected) {
+        if (startOrbit()) return WakeResult::Orbit;
+        // A peer can finish connecting while we switch the advertiser to ORBIT.
+        current = peer;
+        if (current == kDisconnected) return WakeResult::Failed;
+        wakeFailed = false;
+    }
+
+    // This board supports one connection. NimBLE refuses to advertise while that slot is occupied.
+    phase = WakePhase::Disconnecting;
+    phaseDeadline = millis() + 4000;
+    const int rc = hidServer->disconnect(current);
+    if (rc && rc != BLE_HS_ENOTCONN && rc != BLE_HS_EALREADY) {
+        phase = WakePhase::Idle;
+        wakeFailed = true;
+        Serial.printf("[MINI-HID] Disconnect for ORBIT failed rc=%d\n", rc);
+        return WakeResult::Failed;
+    }
+    Serial.println("[MINI-HID] Releasing link for ORBIT wake");
+    return WakeResult::Orbit;
 }
 
 void update() {
-    if (pressedPeer == kDisconnected || static_cast<int32_t>(millis() - releaseAt) < 0) return;
-    const uint16_t handle = pressedPeer;
-    pressedPeer = kDisconnected;
-    if (peer == handle && wakeSubscriber == handle && paired(handle)) {
-        const uint8_t release = 0;
-        wakeReport->notify(&release, 1);
-        Serial.println("[MINI-HID] Wake release submitted");
-    } else {
-        Serial.println("[MINI-HID] Wake release skipped: link or subscription lost");
+    if (!enabled) return;
+    const uint32_t now = millis();
+    if (pressedPeer != kDisconnected && reached(now, releaseAt)) {
+        const uint16_t handle = pressedPeer;
+        pressedPeer = kDisconnected;
+        if (pressedGeneration == linkGeneration && peer == handle && wakeSubscriber == handle && paired(handle)) {
+            const uint8_t release = 0;
+            wakeReport->notify(&release, 1);
+            Serial.println("[MINI-HID] Wake release submitted");
+        }
+    }
+    if (phase == WakePhase::Disconnecting) {
+        if (peer == kDisconnected) startOrbit();
+        else if (reached(now, phaseDeadline)) {
+            phase = WakePhase::Idle;
+            wakeFailed = true;
+            Serial.println("[MINI-HID] ORBIT cancelled: disconnect timed out");
+        }
+    } else if (phase == WakePhase::Broadcasting && (peer != kDisconnected || reached(now, phaseDeadline))) {
+        phase = WakePhase::Idle;
+        retryAdvertisingAt = 0;
+        Serial.println("[MINI-HID] ORBIT window ended; resuming Mini connection mode");
+    }
+    if (phase == WakePhase::Idle && peer == kDisconnected &&
+        (!retryAdvertisingAt || reached(now, retryAdvertisingAt))) {
+        advertise();
     }
 }
 
 void begin() {
     NimBLEDevice::init(kRemoteName);
+    NimBLEDevice::setPower(ESP_PWR_LVL_P6);
     NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
     NimBLEDevice::setSecurityAuth(true, false, true);
     Serial.println("[MINI-HID] NoInputNoOutput; bonding=1 MITM=0 SC=1");
@@ -169,18 +262,16 @@ void begin() {
     hid->batteryLevel()->setCallbacks(&attributeLog);
     hid->startServices();
 
-    NimBLEAdvertisementData packet;
-    packet.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
-    packet.setCompleteServices(NimBLEUUID(uint16_t{0x1812}));
-    packet.setName(kRemoteName);
-    auto* advertising = NimBLEDevice::getAdvertising();
-    advertising->setScanResponse(false);
-    advertising->setAdvertisementData(packet);
+    cameraSuffix = camera_wake::loadSavedSuffix();
+    Serial.printf("[MINI-HID] Saved ORBIT target: %s\n", cameraSuffix.isEmpty() ? "missing" : "available");
+    enabled = true;
     advertise();
 }
 
 void stop() {
-    if (!wakeReport) return;
+    enabled = false;
+    phase = WakePhase::Idle;
+    if (!hidServer) return;
     NimBLEDevice::getAdvertising()->stop();
     const uint16_t handle = peer;
     if (handle != kDisconnected) hidServer->disconnect(handle);
@@ -189,13 +280,16 @@ void stop() {
 
 Status status() {
     Status state;
-    state.available = wakeReport != nullptr;
+    state.available = enabled;
     if (!state.available) return state;
     const uint16_t handle = peer;
     state.linked = handle != kDisconnected;
     state.secure = state.linked && paired(handle);
     state.subscribed = state.linked && wakeSubscriber == handle;
-    state.advertising = !state.linked && NimBLEDevice::getAdvertising()->isAdvertising();
+    state.orbitAvailable = !cameraSuffix.isEmpty();
+    state.waking = phase != WakePhase::Idle;
+    state.wakeFailed = wakeFailed;
+    state.advertising = !state.linked && !state.waking && miniPacketInstalled && NimBLEDevice::getAdvertising()->isAdvertising();
     return state;
 }
 

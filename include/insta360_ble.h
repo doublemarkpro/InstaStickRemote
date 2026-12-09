@@ -43,6 +43,8 @@ public:
     void reconnect();
     void wakeCamera();
     void disconnect();
+    void forgetCamera();
+    bool hasSavedCamera() const { return savedAddress_.length() > 0 || savedSuffix_.length() > 0; }
 
     CameraLink link() const { return link_; }
     CameraWork work() const { return work_; }

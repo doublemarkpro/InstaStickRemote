@@ -9,14 +9,18 @@ static constexpr const char* INSTA_NOTIFY_UUID_PRIMARY  = "0000be82-0000-1000-80
 
 // ===== Low-Power Settings =====
 // Dim / turn off LCD backlight after idle (BLE stays connected for instant shutter)
-static constexpr uint32_t SCREEN_OFF_TIMEOUT_MS = 15000;   // 15 seconds
+static constexpr uint32_t SCREEN_OFF_TIMEOUT_MS = 30000;   // 30 seconds
 // Auto power-off / deep sleep after long idle (not recording)
 static constexpr uint32_t AUTO_SLEEP_TIMEOUT_MS = 300000;  // 5 minutes
-// LCD brightness when active (0-255)
-static constexpr uint8_t LCD_ACTIVE_BRIGHTNESS  = 160;
+// LCD brightness presets (0-255; StickS3 backlight is linear PWM, so 60 feels like ~50% indoors)
+static constexpr uint8_t LCD_BRIGHTNESS_LEVELS[] = {28, 60, 110, 180};
+static constexpr uint8_t LCD_BRIGHTNESS_COUNT    = sizeof(LCD_BRIGHTNESS_LEVELS) / sizeof(LCD_BRIGHTNESS_LEVELS[0]);
+static constexpr uint8_t LCD_DEFAULT_BRIGHTNESS_INDEX = 1;
+static constexpr uint8_t LCD_ACTIVE_BRIGHTNESS   = LCD_BRIGHTNESS_LEVELS[LCD_DEFAULT_BRIGHTNESS_INDEX];
 
 // ===== Interaction Settings =====
 static constexpr uint32_t BUTTON_HOLD_MS = 800;
+static constexpr uint32_t BUTTON_A_MAX_PRESS_MS = 1500;
 static constexpr uint8_t TIMER_SHOT_SECONDS = 3;
 
 // ===== IMU Shake-to-Selfie Settings =====

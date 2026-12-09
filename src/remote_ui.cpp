@@ -1,4 +1,5 @@
 #include "remote_ui.h"
+#include "ui_fonts.h"
 
 #include <algorithm>
 #include <cmath>
@@ -7,129 +8,319 @@ namespace {
 constexpr int Width = 135;
 constexpr int Height = 240;
 constexpr int Center = Width / 2;
-constexpr uint16_t Background = 0x0862;
-constexpr uint16_t Surface = 0x10E5;
-constexpr uint16_t Divider = 0x29A9;
-constexpr uint16_t White = 0xF7DE;
-constexpr uint16_t Muted = 0x9D57;
-constexpr uint16_t Cyan = 0x06BC;
-constexpr uint16_t Teal = 0x3719;
-constexpr uint16_t Red = 0xFAE6;
-constexpr uint16_t Amber = 0xFEB0;
-constexpr uint32_t SaveMs = 1600;
-constexpr uint32_t LinkedMs = 850;
-constexpr uint32_t PulseMs = 1200;
-constexpr uint32_t NoticeMs = 2400;
+
+// Sci-Fi Tactical HUD Palette (high contrast even at comfortable indoor brightness)
+constexpr uint16_t Background  = 0x0042;  // #000810 deep space obsidian
+constexpr uint16_t Surface     = 0x10C4;  // #101822 tactical dark panel
+constexpr uint16_t SurfaceHi   = 0x1926;  // #182432 elevated HUD card
+constexpr uint16_t SurfaceDim  = 0x0883;  // #081018 dimmed offline card
+constexpr uint16_t Border      = 0x29A8;  // #283442 crisp tactical hairline
+constexpr uint16_t Divider     = 0x1925;  // #18242A subtle separator
+constexpr uint16_t White       = 0xFFFF;  // #FFFFFF primary crisp white
+constexpr uint16_t Muted       = 0x9D36;  // #9AA6B4 cool tactical slate
+constexpr uint16_t Disabled    = 0x4A8B;  // #48505A dimmed unavailable text
+constexpr uint16_t Cyan        = 0x073F;  // #00E5FF electric HUD cyan
+constexpr uint16_t CyanMid     = 0x04B6;  // #0096B4 mid spinner trail
+constexpr uint16_t CyanSoft    = 0x024A;  // #004852 subtle cyan glow
+constexpr uint16_t Teal        = 0x1FF6;  // #18FFB2 neon emerald-teal
+constexpr uint16_t TealSoft    = 0x0B8A;  // #087050 soft teal halo
+constexpr uint16_t Red         = 0xF9A8;  // #FF3442 tactical crimson
+constexpr uint16_t RedDark     = 0x70A3;  // #701418 dark red bevel
+constexpr uint16_t RedGlow     = 0x4862;  // #480C10 soft red pulse halo
+constexpr uint16_t Amber       = 0xFD84;  // #FFB020 tactical amber alert
+
+constexpr uint32_t SaveMs = 1500;
+constexpr uint32_t LinkedMs = 750;
+constexpr uint32_t PulseMs = 1100;
+constexpr uint32_t NoticeMs = 2200;
 constexpr float Radians = 0.01745329252f;
 
-enum Icon : uint8_t { Blank, Photo, Video, Timer, Settings, Power, Info, Grid, ZoomIcon, Audio, Storage, Stick, Bluetooth };
+enum Icon : uint8_t {
+    Blank, Offline, Bluetooth, Wake, Power, Scan, Link, Photo, Video,
+    Timer, Settings, Info, Grid, ZoomIcon, Audio, Storage, Stick, Sun, Unlink, Modes
+};
 
-void drawIcon(M5Canvas& canvas, uint8_t icon, int x, int y, int size, uint16_t color) {
-    auto dx = [=](int n) { return x + n * size / 16; };
-    auto dy = [=](int n) { return y + n * size / 16; };
-    auto line = [&](int x0, int y0, int x1, int y1) { canvas.drawLine(dx(x0), dy(y0), dx(x1), dy(y1), color); };
+#include "ui_icon_bitmaps.inc"
+
+struct IconBitmap {
+    const uint8_t* small;
+    const uint8_t* medium;
+    const uint8_t* large;
+};
+
+constexpr int SmallIconSize = 14;
+constexpr int MediumIconSize = 32;
+constexpr int LargeIconSize = 68;
+constexpr IconBitmap GeneratedIcons[] = {
+    {Offline14, Offline32, nullptr},
+    {Bluetooth14, Bluetooth32, nullptr},
+    {Wake14, Wake32, nullptr},
+    {Power14, Power32, nullptr},
+    {Scan14, Scan32, nullptr},
+    {Link14, Link32, nullptr},
+    {Photo14, Photo32, Photo68},
+    {Video14, Video32, Video68},
+};
+static_assert(sizeof(GeneratedIcons) / sizeof(*GeneratedIcons) == Video - Offline + 1,
+              "Keep the bitmap table in Icon order");
+
+uint16_t tintPixel(uint16_t color, uint16_t background, int level) {
+    const auto mix = [=](int shift, int mask) {
+        const int fg = (color >> shift) & mask;
+        const int bg = (background >> shift) & mask;
+        return ((fg * level + bg * (15 - level) + 7) / 15) << shift;
+    };
+    return mix(11, 31) | mix(5, 63) | mix(0, 31);
+}
+
+void drawGeneratedIcon(M5Canvas& canvas, uint8_t icon, int x, int y, int size,
+                       uint16_t color, uint16_t background) {
+    const auto& bitmap = GeneratedIcons[icon - Offline];
+    int sourceSize = MediumIconSize;
+    const uint8_t* pixels = bitmap.medium;
+    if (size <= 16) {
+        sourceSize = SmallIconSize;
+        pixels = bitmap.small;
+    } else if (bitmap.large && size > MediumIconSize) {
+        sourceSize = LargeIconSize;
+        pixels = bitmap.large;
+    }
+
+    lgfx::rgb565_t palette[16];
+    for (int level = 0; level < 16; ++level) palette[level] = tintPixel(color, background, level);
+    if (size == sourceSize) {
+        canvas.pushImage(x, y, size, size, pixels, lgfx::palette_4bit, palette);
+        return;
+    }
+    const float scale = static_cast<float>(size) / sourceSize;
+    canvas.pushImageRotateZoomWithAA(x + size * 0.5f, y + size * 0.5f,
+                                     sourceSize * 0.5f, sourceSize * 0.5f, 0.0f,
+                                     scale, scale, sourceSize, sourceSize, pixels,
+                                     lgfx::palette_4bit, palette);
+}
+
+uint16_t batteryColor(int level, bool active) {
+    if (!active || level < 0) return Disabled;
+    if (level <= 15) return Red;
+    if (level <= 30) return Amber;
+    return Teal;
+}
+
+void drawHudBrackets(M5Canvas& canvas, int x, int y, int w, int h, int len, uint16_t color) {
+    // Crisp L-shaped sci-fi corner brackets
+    canvas.drawFastHLine(x, y, len, color);
+    canvas.drawFastVLine(x, y, len, color);
+    canvas.drawFastHLine(x + w - len, y, len, color);
+    canvas.drawFastVLine(x + w - 1, y, len, color);
+    canvas.drawFastHLine(x, y + h - 1, len, color);
+    canvas.drawFastVLine(x, y + h - len, len, color);
+    canvas.drawFastHLine(x + w - len, y + h - 1, len, color);
+    canvas.drawFastVLine(x + w - 1, y + h - len, len, color);
+}
+
+void drawTechRule(M5Canvas& canvas, int y, uint16_t accent = CyanSoft) {
+    canvas.drawFastHLine(6, y, 123, Divider);
+    canvas.drawFastHLine(6, y, 14, accent);
+    canvas.drawFastHLine(115, y, 14, accent);
+}
+
+void drawIcon(M5Canvas& canvas, uint8_t icon, int x, int y, int size, uint16_t color, uint16_t cutout = Surface) {
+    if (icon >= Offline && icon <= Video) {
+        drawGeneratedIcon(canvas, icon, x, y, size, color, cutout);
+        return;
+    }
+
+    const float s = size / 16.0f;
+    auto fx = [=](float n) { return x + n * s; };
+    auto fy = [=](float n) { return y + n * s; };
+    const float stroke = std::max(1.25f, size * 0.095f);
+    auto wline = [&](float x0, float y0, float x1, float y1, float w = 0.0f) {
+        canvas.drawWideLine(fx(x0), fy(y0), fx(x1), fy(y1), w > 0.0f ? w : stroke, color);
+    };
+
     switch (icon) {
-        case Photo:
-            canvas.drawRoundRect(dx(1), dy(5), size - 2, 8 * size / 16, 2, color);
-            canvas.drawCircle(dx(8), dy(9), std::max(1, size * 2 / 16), color);
-            line(5, 4, 11, 4);
+        case Modes: {
+            const int b = std::max(3, int(std::round(5.4f * s)));
+            canvas.fillSmoothRoundRect(int(std::round(fx(1.8f))), int(std::round(fy(1.8f))), b, b, 1, color);
+            canvas.fillSmoothRoundRect(int(std::round(fx(8.8f))), int(std::round(fy(1.8f))), b, b, 1, color);
+            canvas.fillSmoothRoundRect(int(std::round(fx(1.8f))), int(std::round(fy(8.8f))), b, b, 1, color);
+            canvas.fillSmoothRoundRect(int(std::round(fx(8.8f))), int(std::round(fy(8.8f))), b, b, 1, color);
             break;
-        case Video:
-            canvas.drawRoundRect(dx(1), dy(3), 10 * size / 16, 10 * size / 16, 2, color);
-            canvas.drawTriangle(dx(11), dy(8), dx(15), dy(5), dx(15), dy(11), color);
+        }
+        case Timer: {
+            const int cx = int(std::round(fx(8.0f)));
+            const int cy = int(std::round(fy(9.2f)));
+            const int rOut = std::max(3, int(std::round(5.6f * s)));
+            const int rIn = std::max(1, rOut - std::max(1, int(std::round(stroke * 1.05f))));
+            canvas.fillArc(cx, cy, rOut, rIn, 0, 360, color);
+            wline(5.8f, 1.8f, 10.2f, 1.8f, stroke * 1.1f);
+            wline(8.0f, 9.2f, 8.0f, 5.5f, stroke * 0.95f);
+            wline(8.0f, 9.2f, 10.8f, 10.4f, stroke * 0.95f);
             break;
-        case Timer:
-            canvas.drawCircle(dx(8), dy(9), size * 5 / 16, color);
-            line(6, 1, 10, 1);
-            line(8, 6, 8, 9);
-            line(8, 9, 11, 10);
-            break;
-        case Settings:
+        }
+        case Settings: {
+            const float knobs[3] = {5.5f, 10.5f, 6.8f};
             for (int i = 0; i < 3; ++i) {
-                line(2, 4 + i * 4, 14, 4 + i * 4);
-                canvas.fillCircle(dx(i == 1 ? 10 : 6), dy(4 + i * 4), 2, color);
+                const float ly = 3.5f + i * 4.5f;
+                wline(1.5f, ly, 14.5f, ly, stroke * 0.85f);
+                canvas.fillSmoothCircle(int(std::round(fx(knobs[i]))), int(std::round(fy(ly))),
+                                        std::max(2, int(std::round(1.8f * s))), color);
             }
             break;
-        case Power:
-            canvas.fillArc(dx(8), dy(8), size * 6 / 16, size * 5 / 16, 305, 595, color);
-            line(8, 1, 8, 8);
+        }
+        case Info: {
+            const int cx = int(std::round(fx(8.0f)));
+            const int cy = int(std::round(fy(8.0f)));
+            const int rOut = std::max(4, int(std::round(6.5f * s)));
+            const int rIn = std::max(2, rOut - std::max(1, int(std::round(stroke * 1.05f))));
+            canvas.fillArc(cx, cy, rOut, rIn, 0, 360, color);
+            canvas.fillSmoothCircle(cx, int(std::round(fy(5.0f))), std::max(1, int(std::round(1.0f * s))), color);
+            wline(8.0f, 7.6f, 8.0f, 11.6f, stroke * 1.1f);
             break;
-        case Info:
-            canvas.drawCircle(dx(8), dy(8), size * 6 / 16, color);
-            canvas.drawPixel(dx(8), dy(5), color);
-            line(8, 7, 8, 11);
+        }
+        case Grid: {
+            wline(2.0f, 2.0f, 5.8f, 2.0f); wline(2.0f, 2.0f, 2.0f, 5.8f);
+            wline(14.0f, 2.0f, 10.2f, 2.0f); wline(14.0f, 2.0f, 14.0f, 5.8f);
+            wline(2.0f, 14.0f, 5.8f, 14.0f); wline(2.0f, 14.0f, 2.0f, 10.2f);
+            wline(14.0f, 14.0f, 10.2f, 14.0f); wline(14.0f, 14.0f, 14.0f, 10.2f);
+            canvas.fillSmoothCircle(int(std::round(fx(8.0f))), int(std::round(fy(8.0f))),
+                                    std::max(1, int(std::round(1.1f * s))), color);
             break;
-        case Grid:
-            for (int i = 0; i < 2; ++i) {
-                const int near = i ? 14 : 2, far = i ? 10 : 6;
-                line(near, 2, far, 2);
-                line(near, 14, far, 14);
-                line(near, 2, near, 6);
-                line(near, 14, near, 10);
+        }
+        case ZoomIcon: {
+            const int cx = int(std::round(fx(6.8f)));
+            const int cy = int(std::round(fy(6.8f)));
+            const int rOut = std::max(3, int(std::round(5.0f * s)));
+            const int rIn = std::max(1, rOut - std::max(1, int(std::round(stroke * 1.1f))));
+            canvas.fillArc(cx, cy, rOut, rIn, 0, 360, color);
+            wline(10.3f, 10.3f, 14.5f, 14.5f, stroke * 1.25f);
+            break;
+        }
+        case Audio: {
+            canvas.fillSmoothRoundRect(int(std::round(fx(1.5f))), int(std::round(fy(5.8f))),
+                                       int(std::round(3.5f * s)), int(std::round(4.4f * s)), 1, color);
+            canvas.fillTriangle(int(std::round(fx(4.0f))), int(std::round(fy(6.0f))),
+                                int(std::round(fx(8.8f))), int(std::round(fy(2.6f))),
+                                int(std::round(fx(8.8f))), int(std::round(fy(13.4f))), color);
+            canvas.fillTriangle(int(std::round(fx(4.0f))), int(std::round(fy(10.0f))),
+                                int(std::round(fx(8.8f))), int(std::round(fy(13.4f))),
+                                int(std::round(fx(4.0f))), int(std::round(fy(6.0f))), color);
+            const int cx = int(std::round(fx(8.8f)));
+            const int cy = int(std::round(fy(8.0f)));
+            canvas.fillArc(cx, cy, std::max(2, int(std::round(3.6f * s))),
+                           std::max(1, int(std::round(2.5f * s))), -48, 48, color);
+            canvas.fillArc(cx, cy, std::max(3, int(std::round(6.0f * s))),
+                           std::max(2, int(std::round(4.9f * s))), -52, 52, color);
+            break;
+        }
+        case Storage: {
+            canvas.fillSmoothRoundRect(int(std::round(fx(3.0f))), int(std::round(fy(2.0f))),
+                                       int(std::round(10.0f * s)), int(std::round(12.2f * s)),
+                                       std::max(1, int(std::round(1.6f * s))), color);
+            canvas.fillTriangle(int(std::round(fx(2.5f))), int(std::round(fy(1.5f))),
+                                int(std::round(fx(6.4f))), int(std::round(fy(1.5f))),
+                                int(std::round(fx(2.5f))), int(std::round(fy(5.4f))), cutout);
+            for (int p = 0; p < 3; ++p) {
+                const float px = 7.0f + p * 2.1f;
+                canvas.drawWideLine(fx(px), fy(3.8f), fx(px), fy(6.6f), std::max(1.0f, stroke * 0.7f), cutout);
             }
             break;
-        case ZoomIcon:
-            canvas.drawCircle(dx(7), dy(7), size * 5 / 16, color);
-            line(10, 10, 15, 15);
+        }
+        case Stick: {
+            const int r = std::max(2, int(std::round(2.0f * s)));
+            canvas.fillSmoothRoundRect(int(std::round(fx(4.0f))), int(std::round(fy(1.2f))),
+                                       int(std::round(8.0f * s)), int(std::round(13.6f * s)), r, color);
+            canvas.fillSmoothRoundRect(int(std::round(fx(5.4f))), int(std::round(fy(2.8f))),
+                                       int(std::round(5.2f * s)), int(std::round(6.2f * s)), 1, cutout);
+            canvas.fillSmoothRoundRect(int(std::round(fx(5.8f))), int(std::round(fy(10.6f))),
+                                       int(std::round(4.4f * s)), int(std::round(2.0f * s)), 1, cutout);
             break;
-        case Audio:
-            line(2, 6, 5, 6); line(5, 6, 9, 3); line(9, 3, 9, 13);
-            line(9, 13, 5, 10); line(5, 10, 2, 10); line(2, 10, 2, 6);
-            line(11, 6, 14, 10); line(14, 6, 11, 10);
+        }
+        case Sun: {
+            const int cx = int(std::round(fx(8.0f)));
+            const int cy = int(std::round(fy(8.0f)));
+            canvas.fillSmoothCircle(cx, cy, std::max(2, int(std::round(3.0f * s))), color);
+            for (int deg = 0; deg < 360; deg += 45) {
+                const float rad = deg * Radians;
+                wline(8.0f + std::cos(rad) * 4.8f, 8.0f + std::sin(rad) * 4.8f,
+                      8.0f + std::cos(rad) * 6.8f, 8.0f + std::sin(rad) * 6.8f, stroke * 0.9f);
+            }
             break;
-        case Storage:
-            line(3, 5, 6, 2); line(6, 2, 13, 2); line(13, 2, 13, 14);
-            line(13, 14, 3, 14); line(3, 14, 3, 5); line(8, 4, 8, 7); line(10, 4, 10, 7);
+        }
+        case Unlink: {
+            const float bw = std::max(1.3f, stroke);
+            wline(3.0f, 3.0f, 13.0f, 13.0f, bw);
+            wline(13.0f, 3.0f, 3.0f, 13.0f, bw);
             break;
-        case Stick:
-            canvas.drawRoundRect(dx(4), dy(1), 8 * size / 16, 14 * size / 16, 2, color);
-            line(6, 11, 10, 11);
-            break;
-        case Bluetooth:
-            line(8, 1, 8, 15); line(8, 1, 12, 5); line(12, 5, 4, 11);
-            line(4, 4, 12, 11); line(12, 11, 8, 15);
-            break;
+        }
         default: break;
     }
 }
 
-void aperture(M5Canvas& canvas, int x, int y, uint16_t color) {
-    constexpr int Radius = 25;
-    for (int angle = 0; angle < 360; angle += 60) {
-        canvas.fillArc(x, y, Radius, Radius - 3, angle + 3, angle + 57, color);
-        const float a = (angle + 7) * Radians;
-        const float b = (angle + 58) * Radians;
-        const float c = (angle + 84) * Radians;
-        canvas.fillTriangle(x + std::cos(a) * 21, y + std::sin(a) * 21,
-                            x + std::cos(b) * 21, y + std::sin(b) * 21,
-                            x + std::cos(c) * 9, y + std::sin(c) * 9, color);
-    }
-}
-
-void segments(M5Canvas& canvas, int y, int lit, uint16_t color, bool orbit) {
+void drawSegments(M5Canvas& canvas, int y, int lit, uint16_t color, uint16_t mid, uint16_t soft, bool orbit, int radius = 29) {
     constexpr int Count = 12;
     for (int i = 0; i < Count; ++i) {
-        const int behind = (lit + Count - i) % Count;
-        const uint16_t lineColor = orbit ? (behind < 3 ? color : Divider) : (i < lit ? color : Divider);
-        canvas.fillArc(Center, y, 27, 23, -90 + i * 30, -66 + i * 30, lineColor);
+        uint16_t segColor = Divider;
+        if (orbit) {
+            const int behind = (lit + Count - i) % Count;
+            if (behind == 0) segColor = color;
+            else if (behind == 1) segColor = mid;
+            else if (behind == 2 || behind == 3) segColor = soft;
+        } else if (i < lit) {
+            segColor = color;
+        }
+        canvas.fillArc(Center, y, radius, radius - 4, -90 + i * 30, -68 + i * 30, segColor);
     }
 }
 
-void checkMark(M5Canvas& canvas, int y, float progress, uint16_t color) {
+void drawCheckMark(M5Canvas& canvas, int y, float progress, uint16_t color) {
     const float first = std::min(1.0f, progress * 2.5f);
-    const float second = std::max(0.0f, (progress - .4f) / .6f);
-    canvas.drawWideLine(Center - 12, y, Center - 12 + 9 * first, y + 9 * first, 2.3f, color);
-    if (second > 0) canvas.drawWideLine(Center - 3, y + 9, Center - 3 + 17 * second, y + 9 - 19 * second, 2.3f, color);
+    const float second = std::max(0.0f, (progress - 0.4f) / 0.6f);
+    canvas.drawWideLine(Center - 12.0f, y + 0.5f, Center - 12.0f + 8.5f * first, y + 0.5f + 8.5f * first, 2.8f, color);
+    if (second > 0.0f) {
+        canvas.drawWideLine(Center - 3.5f, y + 9.0f, Center - 3.5f + 17.0f * second, y + 9.0f - 18.5f * second, 2.8f, color);
+    }
 }
 
-void smallBattery(M5Canvas& canvas, int x, int y, int level, uint16_t color) {
-    canvas.drawRoundRect(x, y, 15, 8, 2, color);
-    canvas.fillRect(x + 15, y + 2, 2, 4, color);
-    if (level > 0) canvas.fillRect(x + 2, y + 2, std::max(1, std::min(level, 100) * 11 / 100), 4, color);
+void drawMiniBattery(M5Canvas& canvas, int x, int y, int level, bool active) {
+    const uint16_t frame = active ? Muted : Disabled;
+    canvas.fillSmoothRoundRect(x, y, 13, 7, 2, frame);
+    canvas.fillRect(x + 1, y + 1, 11, 5, Background);
+    canvas.fillRect(x + 13, y + 2, 2, 3, frame);
+    if (active && level > 0) {
+        const int fillW = std::max(2, std::min(level, 100) * 9 / 100);
+        canvas.fillRect(x + 2, y + 2, fillW, 3, batteryColor(level, true));
+    }
 }
 
 bool recentSave(const Insta360BLE& camera, uint32_t now) {
     return camera.lastSave().media != CameraMedia::None && now - camera.lastSave().at < SaveMs;
+}
+
+bool hasActiveNotice(const RemoteUIState& state, uint32_t now) {
+    return *state.notice && now - state.noticeAt < NoticeMs;
+}
+
+const char* brightnessLabel(uint8_t index) {
+    static const char* Labels[] = {"Low", "Med", "High", "Max"};
+    return index < LCD_BRIGHTNESS_COUNT ? Labels[index] : "Med";
+}
+
+// Compact uppercase tactical headings that NEVER require ugly font shrinking
+const char* shortModeHeading(CameraMode mode) {
+    switch (mode) {
+        case CameraMode::Video: return "VIDEO";
+        case CameraMode::Photo: return "PHOTO";
+        case CameraMode::PureVideo: return "PUREVID";
+        case CameraMode::FreeFrame: return "FREEFRM";
+        case CameraMode::Timelapse: return "TIMELPS";
+        case CameraMode::TimeShift: return "TSHIFT";
+        case CameraMode::Loop: return "LOOP";
+        case CameraMode::SlowMotion: return "SLOW MO";
+        case CameraMode::Interval: return "INTERVL";
+        case CameraMode::Starlapse: return "STARLPS";
+        default: return "UNKNOWN";
+    }
 }
 
 constexpr ImageChoice OffOn[] = {{0, "Off"}, {1, "On"}};
@@ -138,9 +329,9 @@ constexpr ImageChoice Fov[] = {{1, "Linear"}, {2, "Ultra"}, {13, "Dewarp"}, {14,
 constexpr ImageChoice Stabilization[] = {{1, "Low"}, {2, "Std"}, {3, "High"}};
 constexpr ImageChoice Color[] = {{1, "Std"}, {2, "I-Log"}};
 constexpr ImageControl ImageControls[] = {
-    {"Clarity Zoom", OffOn, 2}, {"Zoom", Zoom, 3}, {"FOV", Fov, 4}, {"Active HDR", OffOn, 2},
-    {"Stabilization", Stabilization, 3}, {"Color", Color, 2}, {"EV raw", nullptr, 0},
-    {"Resolution", nullptr, 0}, {"WB (K)", nullptr, 0}, {"Option 26", nullptr, 0}
+    {"Clarity", OffOn, 2}, {"Zoom", Zoom, 3}, {"FOV", Fov, 4}, {"HDR", OffOn, 2},
+    {"Stab", Stabilization, 3}, {"Color", Color, 2}, {"EV raw", nullptr, 0},
+    {"Res", nullptr, 0}, {"WB (K)", nullptr, 0}, {"Opt 26", nullptr, 0}
 };
 static_assert(sizeof(ImageControls) / sizeof(*ImageControls) == static_cast<uint8_t>(ImageOption::Count), "Image menu is incomplete");
 
@@ -161,11 +352,11 @@ String imageValue(const Insta360BLE& camera, ImageOption option) {
 
 const char* workText(CameraWork work) {
     switch (work) {
-        case CameraWork::Switching: return "Switching";
-        case CameraWork::Starting: return "Starting";
-        case CameraWork::Stopping: return "Saving";
-        case CameraWork::Photo: return "Capturing";
-        case CameraWork::PowerOff: return "Powering off";
+        case CameraWork::Switching: return "SWITCH";
+        case CameraWork::Starting: return "START";
+        case CameraWork::Stopping: return "SAVING";
+        case CameraWork::Photo: return "SHOOT";
+        case CameraWork::PowerOff: return "SHUTDN";
         case CameraWork::None: return "";
     }
     return "";
@@ -180,17 +371,43 @@ void RemoteUI::begin() {
     M5.Display.setRotation(0);
     canvas_.setColorDepth(16);
     canvas_.createSprite(Width, Height);
+    fontDataSmall_.set(ui_fonts::UiFontSmall);
+    fontDataBody_.set(ui_fonts::UiFontBody);
+    fontDataHeading_.set(ui_fonts::UiFontHeading);
+    fontDataTimer_.set(ui_fonts::UiFontTimer);
+    fontsLoaded_ =
+        fontSmall_.loadFont(&fontDataSmall_) &&
+        fontBody_.loadFont(&fontDataBody_) &&
+        fontHeading_.loadFont(&fontDataHeading_) &&
+        fontTimer_.loadFont(&fontDataTimer_);
+}
+
+void RemoteUI::syncLink(CameraLink link, uint32_t now) {
+    if (shownLink_ != link) {
+        shownLink_ = link;
+        linkAt_ = now;
+    }
+}
+
+const lgfx::IFont* RemoteUI::pickFont(int font) const {
+    if (fontsLoaded_) {
+        if (font == 1) return &fontSmall_;
+        if (font == 3) return &fontHeading_;
+        if (font == 7) return &fontTimer_;
+        return &fontBody_;
+    }
+    if (font == 1) return &lgfx::fonts::Font0;
+    if (font == 3) return &lgfx::fonts::FreeSansBold12pt7b;
+    if (font == 7) return &lgfx::fonts::Font7;
+    return &lgfx::fonts::Font2;
 }
 
 void RemoteUI::text(const String& value, int x, int y, uint16_t color, int font, bool centered) {
-    const lgfx::IFont* type = &lgfx::fonts::Font2;
-    if (font == 1) type = &lgfx::fonts::Font0;
-    else if (font == 7) type = &lgfx::fonts::Font7;
-    canvas_.setFont(type);
+    const lgfx::IFont* chosen = pickFont(font);
+    canvas_.setFont(chosen);
     canvas_.setTextSize(1);
-    if (centered) {
-        const int width = canvas_.textWidth(value);
-        if (width > Width - 14) canvas_.setTextSize(float(Width - 14) / width);
+    if (centered && canvas_.textWidth(value) > Width - 10 && font > 1 && font != 7) {
+        canvas_.setFont(pickFont(font == 3 ? 2 : 1));
     }
     canvas_.setTextDatum(centered ? middle_center : middle_left);
     canvas_.setTextColor(color);
@@ -198,38 +415,97 @@ void RemoteUI::text(const String& value, int x, int y, uint16_t color, int font,
 }
 
 void RemoteUI::heading(const String& value, int y, uint16_t color) {
-    canvas_.setFont(&lgfx::fonts::FreeSansBold12pt7b);
-    canvas_.setTextSize(1);
-    const int width = canvas_.textWidth(value);
-    if (width > Width - 16) canvas_.setTextSize(float(Width - 16) / width);
-    canvas_.setTextDatum(middle_center);
-    canvas_.setTextColor(color);
-    canvas_.drawString(value, Center, y);
+    text(value, Center, y, color, 3, true);
 }
 
-void RemoteUI::footer(const char* a, const char* b, const char* note) {
-    canvas_.drawFastHLine(8, 204, 119, Divider);
-    const int y = *note ? 216 : 222;
-    auto action = [&](const char* label, char key, int x, uint16_t color) {
-        canvas_.fillRoundRect(x, y - 7, 14, 14, 3, color);
-        text(String(key), x + 7, y, Background, 1, true);
-        text(label, x + 18, y, White, 1);
-    };
-    if (*a && *b) {
-        action(a, 'A', 8, Cyan);
-        action(b, 'B', 77, Muted);
-    } else if (*a || *b) {
-        const char* label = *a ? a : b;
-        canvas_.setFont(&lgfx::fonts::Font0);
+void RemoteUI::drawTopBar(const RemoteUIState& state, const Insta360BLE& camera) {
+    const bool mini = state.profile == RemoteProfile::MiniHid;
+    const bool linked = mini ? state.hid.linked : camera.ready();
+    const bool busyLink = mini ? state.hid.waking : !camera.ready() && camera.link() != CameraLink::Offline;
+
+    // Left pill: StickS3 battery (STK + %)
+    canvas_.fillSmoothRoundRect(4, 4, 58, 22, 4, Surface);
+    text("STK", 8, 11, Cyan, 1);
+    drawMiniBattery(canvas_, 8, 17, state.stickBattery, true);
+    const String stkPct = state.stickBattery < 0 ? "--" : String(state.stickBattery) + '%';
+    canvas_.setFont(pickFont(1));
+    canvas_.setTextSize(1);
+    text(stkPct, 59 - canvas_.textWidth(stkPct), 15,
+         state.stickBattery >= 0 && state.stickBattery <= 15 ? Red : White, 1);
+
+    // Center telemetry link indicator
+    uint16_t linkColor = Disabled;
+    if (linked) linkColor = Cyan;
+    else if (busyLink) linkColor = ((now_ / 250) % 2) ? Cyan : CyanSoft;
+    drawIcon(canvas_, linked || busyLink ? Bluetooth : Offline, Center - 5, 10, 10, linkColor, Background);
+
+    // Right pill: Ace Pro 3 battery (CAM + %) or Mini HID status
+    canvas_.fillSmoothRoundRect(73, 4, 58, 22, 4, Surface);
+    if (mini) {
+        text("BLE", 77, 15, Cyan, 1);
+        const char* st = state.hid.linked ? "UP" : (state.hid.waking ? "TX" : (state.hid.advertising ? "ADV" : "IDL"));
+        canvas_.setFont(pickFont(1));
+        text(st, 128 - canvas_.textWidth(st), 15, state.hid.linked ? Teal : Muted, 1);
+    } else {
+        const int camBat = camera.ready() ? camera.info().battery : -1;
+        text("CAM", 77, 11, linked ? Teal : Muted, 1);
+        drawMiniBattery(canvas_, 77, 17, camBat, linked);
+        const String camPct = camBat < 0 ? "--" : String(camBat) + '%';
+        canvas_.setFont(pickFont(1));
         canvas_.setTextSize(1);
-        action(label, *a ? 'A' : 'B', Center - (18 + canvas_.textWidth(label)) / 2, *a ? Cyan : Muted);
+        text(camPct, 128 - canvas_.textWidth(camPct), 15,
+             camBat >= 0 && camBat <= 15 ? Red : (linked ? White : Disabled), 1);
     }
-    if (*note) text(note, Center, (*a || *b) ? 231 : 222, Muted, 1, true);
+
+    drawTechRule(canvas_, 30, linked ? Cyan : CyanSoft);
+}
+
+void RemoteUI::dock(const char* a, const char* b, const char* note, bool aDanger, uint8_t aIcon, uint8_t bIcon) {
+    drawTechRule(canvas_, 191, aDanger ? RedDark : CyanSoft);
+    const bool hasA = *a != '\0';
+    const bool hasB = *b != '\0';
+    const bool hasNote = *note != '\0';
+    const int pillY = hasNote ? 196 : 204;
+    const int pillH = 23;
+
+    auto drawPill = [&](int x, int w, char key, const char* label, bool primary, bool danger, uint8_t icon) {
+        const uint16_t fill = danger ? Red : (primary ? Cyan : SurfaceHi);
+        const uint16_t border = danger ? Red : (primary ? Cyan : Border);
+        const uint16_t txt = (primary || danger) ? Background : White;
+        const uint16_t badgeBg = (primary || danger) ? Background : CyanSoft;
+        const uint16_t badgeFg = danger ? Red : (primary ? Cyan : White);
+
+        canvas_.fillSmoothRoundRect(x, pillY, w, pillH, 5, border);
+        if (!primary && !danger) canvas_.fillSmoothRoundRect(x + 1, pillY + 1, w - 2, pillH - 2, 4, fill);
+
+        canvas_.fillSmoothRoundRect(x + 3, pillY + 4, 14, 15, 3, badgeBg);
+        text(String(key), x + 10, pillY + 12, badgeFg, 1, true);
+        text(label, x + 20, pillY + 12, txt, 1);
+        constexpr int IconSize = 10;
+        const int iconX = x + w - IconSize - 4;
+        if (icon && x + 20 + canvas_.textWidth(label) + 1 <= iconX) {
+            drawIcon(canvas_, icon, iconX, pillY + 7, IconSize, txt, fill);
+        }
+    };
+
+    if (hasA && hasB) {
+        drawPill(4, 62, 'A', a, true, aDanger, aIcon);
+        drawPill(69, 62, 'B', b, false, false, bIcon);
+    } else if (hasA || hasB) {
+        const char* label = hasA ? a : b;
+        canvas_.setFont(pickFont(1));
+        canvas_.setTextSize(1);
+        const auto icon = hasA ? aIcon : bIcon;
+        const int w = std::min(125, std::max(78, 28 + canvas_.textWidth(label) + (icon ? 10 : 0)));
+        drawPill(Center - w / 2, w, hasA ? 'A' : 'B', label, hasA, aDanger, icon);
+    }
+
+    if (hasNote) text(note, Center, 230, Muted, 1, true);
 }
 
 bool RemoteUI::animated(const RemoteUIState& state, const Insta360BLE& camera, uint32_t now) const {
     if (state.page != RemotePage::Home) return false;
-    if (state.profile == RemoteProfile::MiniHid) return state.hid.advertising;
+    if (state.profile == RemoteProfile::MiniHid) return state.hid.advertising || state.hid.waking;
     return (camera.link() != CameraLink::Offline && !camera.ready()) ||
            camera.work() != CameraWork::None || camera.capturing() || recentSave(camera, now) ||
            (shownLink_ == CameraLink::Ready && now - linkAt_ < LinkedMs);
@@ -237,67 +513,87 @@ bool RemoteUI::animated(const RemoteUIState& state, const Insta360BLE& camera, u
 
 void RemoteUI::draw(const RemoteUIState& state, const Insta360BLE& camera, uint32_t now) {
     now_ = now;
-    if (shownLink_ != camera.link()) {
-        shownLink_ = camera.link();
-        linkAt_ = now;
-    }
+    syncLink(camera.link(), now);
     canvas_.fillSprite(Background);
-    const bool mini = state.profile == RemoteProfile::MiniHid;
-    const bool linked = mini ? state.hid.linked : camera.ready();
-    text(mini ? "MINI HID" : "ACE PRO 3", 9, 14, White);
-    drawIcon(canvas_, Bluetooth, 94, 7, 14, linked ? Cyan : Muted);
-    smallBattery(canvas_, 111, 10, mini ? state.stickBattery : camera.info().battery, linked ? White : Divider);
-    canvas_.drawFastHLine(8, 27, 119, Divider);
+    drawTopBar(state, camera);
 
     if (state.page == RemotePage::Profiles) drawProfiles(state);
-    else if (state.page == RemotePage::Home && mini) drawMiniHid(state);
+    else if (state.page == RemotePage::ConfirmOff) drawConfirmOff();
+    else if (state.page == RemotePage::Home && state.profile == RemoteProfile::MiniHid) drawMiniHid(state);
     else if (state.page == RemotePage::Home) drawHome(state, camera);
     else if (state.page == RemotePage::Info) drawInfo(state, camera);
     else drawList(state, camera);
     canvas_.pushSprite(0, 0);
 }
 
-void RemoteUI::drawLink(const Insta360BLE& camera) {
-    const char* title = "Offline";
-    const char* detail = camera.deviceLabel();
-    const char* stage = "";
+void RemoteUI::drawLink(const RemoteUIState& state, const Insta360BLE& camera) {
+    const char* title = "OFFLINE";
+    const char* detail = camera.hasSavedCamera() ? camera.deviceLabel() : "NO CAMERA";
     const auto link = camera.link();
     const bool ready = link == CameraLink::Ready;
+    Icon icon = Offline;
     switch (link) {
         case CameraLink::Offline:
             if (*camera.feedback()) detail = camera.feedback();
             break;
-        case CameraLink::Waking: title = "Waking"; detail = "ORBIT broadcast"; stage = "WAKE"; break;
+        case CameraLink::Waking: title = "WAKING"; detail = "ORBIT BLE TX"; icon = Wake; break;
         case CameraLink::Scanning:
-            title = "Scanning";
-            detail = camera.scanningAfterWake() ? "After ORBIT" : camera.linkBusy() ? "Before ORBIT" : "Finding camera";
-            stage = "SCAN";
+            title = "SCANNING";
+            detail = camera.scanningAfterWake() ? "AFTER ORBIT" : "FINDING CAM";
+            icon = Scan;
             break;
-        case CameraLink::Connecting: title = "Connecting"; detail = "Bluetooth link"; stage = "LINK"; break;
-        case CameraLink::Syncing: title = "Syncing"; detail = "Read camera state"; stage = "SYNC"; break;
-        case CameraLink::Ready: title = "Connected"; stage = "UCD2"; break;
+        case CameraLink::Connecting: title = "LINKING"; detail = "BLE CONNECT"; icon = Bluetooth; break;
+        case CameraLink::Syncing: title = "SYNCING"; detail = "READ STATE"; icon = Link; break;
+        case CameraLink::Ready: title = "LINKED"; detail = "ACE PRO 3"; icon = Link; break;
     }
-    if (*stage) text(stage, Center, 50, ready ? Teal : Cyan, 1, true);
+
+    constexpr int HeroY = 86;
+    drawHudBrackets(canvas_, Center - 46, HeroY - 40, 92, 80, 10, ready ? TealSoft : CyanSoft);
     if (ready) {
         const auto elapsed = now_ - linkAt_;
-        segments(canvas_, 99, std::min<uint32_t>(12, 1 + elapsed / 27), Teal, false);
-        checkMark(canvas_, 99, std::min(1.0f, elapsed / 330.0f), Teal);
+        drawSegments(canvas_, HeroY, std::min<uint32_t>(12, 1 + elapsed / 25), Teal, Teal, TealSoft, false, 29);
     } else if (link == CameraLink::Offline) {
-        segments(canvas_, 99, 0, Cyan, false);
-        drawIcon(canvas_, Bluetooth, Center - 12, 87, 24, Muted);
+        canvas_.fillArc(Center, HeroY, 29, 25, 0, 360, SurfaceHi);
+        canvas_.fillArc(Center, HeroY, 29, 27, -120, -60, Cyan);
+        canvas_.fillArc(Center, HeroY, 29, 27, 60, 120, Cyan);
     } else {
-        segments(canvas_, 99, ((now_ - linkAt_) / 65) % 12, Cyan, true);
-        drawIcon(canvas_, link == CameraLink::Waking ? Power : Bluetooth, Center - 13, 86, 26, Cyan);
+        drawSegments(canvas_, HeroY, ((now_ - linkAt_) / 65) % 12, Cyan, CyanMid, CyanSoft, true, 29);
     }
-    heading(title, 151, White);
-    text(detail, Center, 177, link == CameraLink::Offline ? Amber : Muted, 1, true);
-    const bool reconnect = !camera.linkBusy() && (link == CameraLink::Offline || link == CameraLink::Scanning);
-    footer(reconnect ? "Reconnect" : "", "", reconnect ? "Hold B: Menu" : ready ? "" : "Please wait");
+    const uint16_t iconColor = ready ? Teal : (icon == Offline ? Amber : Cyan);
+    drawIcon(canvas_, icon, Center - MediumIconSize / 2, HeroY - MediumIconSize / 2,
+             MediumIconSize, iconColor, Background);
+
+    heading(title, 146, ready ? Teal : White);
+    const bool showNotice = hasActiveNotice(state, now_);
+    const char* sub = showNotice ? state.notice : detail;
+    const uint16_t subCol = showNotice ? Amber : (link == CameraLink::Offline ? Amber : Cyan);
+    canvas_.fillSmoothRoundRect(16, 162, 103, 20, 4, Surface);
+    text(sub, Center, 172, subCol, 1, true);
+
+    const bool canAct = !camera.linkBusy() && (link == CameraLink::Offline || link == CameraLink::Scanning);
+    if (canAct) {
+        const bool saved = camera.hasSavedCamera();
+        dock(saved ? "WAKE" : "LINK", "SCAN", "Hold B: Menu", false, saved ? Wake : Link, Scan);
+    } else {
+        dock("", "", ready ? "" : "Please wait");
+    }
 }
 
 void RemoteUI::drawCapture(const Insta360BLE& camera) {
     const auto* mode = cameraModeSpec(camera.mode());
-    text(mode ? mode->label : "Capture", Center, 52, White, 2, true);
+    const bool photo = mode && mode->option == 40;
+
+    drawHudBrackets(canvas_, 6, 36, 123, 148, 12, RedDark);
+
+    const uint32_t phase = now_ % PulseMs;
+    const uint32_t pulse = std::min(phase, PulseMs - phase);
+    const int dotX = photo ? 34 : 46;
+    canvas_.fillSmoothCircle(dotX, 55, 5 + pulse / 180, RedGlow);
+    canvas_.fillSmoothCircle(dotX, 55, 3, Red);
+    text(photo ? "CAPTURE" : "REC", dotX + 10, 55, Red, 2);
+
+    text(shortModeHeading(camera.mode()), Center, 76, Muted, 1, true);
+
     const unsigned long seconds = camera.captureSeconds();
     char elapsed[20];
     if (seconds >= 3600) {
@@ -305,138 +601,188 @@ void RemoteUI::drawCapture(const Insta360BLE& camera) {
     } else {
         snprintf(elapsed, sizeof(elapsed), "%02lu:%02lu", seconds / 60, seconds % 60);
     }
-    const bool photo = mode && mode->option == 40;
-    const uint32_t phase = now_ % PulseMs;
-    const uint32_t pulse = std::min(phase, PulseMs - phase);
-    canvas_.drawCircle(photo ? 35 : 45, 77, 4 + pulse / 200, 0x8A64);
-    canvas_.fillCircle(photo ? 35 : 45, 77, 3, Red);
-    text(photo ? "CAPTURE" : "REC", photo ? 46 : 56, 77, Red);
-    canvas_.setFont(&lgfx::fonts::FreeMonoBold18pt7b);
-    canvas_.setTextSize(1);
-    const int width = canvas_.textWidth(elapsed);
-    if (width > Width - 14) canvas_.setTextSize(float(Width - 14) / width);
-    canvas_.setTextDatum(middle_center);
-    canvas_.setTextColor(White);
-    canvas_.drawString(elapsed, Center, 118);
-    for (int i = 0; i < 9; ++i) {
-        canvas_.fillRoundRect(16 + i * 12, 160, 7, 3, 1,
-                              (i + 9 - (now_ / 120) % 9) % 9 < 3 ? Red : Divider);
+    text(elapsed, Center, 114, White, 7, true);
+
+    // Animated sci-fi telemetry waveform bars
+    const int head = (now_ / 100) % 11;
+    for (int i = 0; i < 11; ++i) {
+        const int dist = (i + 11 - head) % 11;
+        const int h = dist == 0 ? 12 : (dist == 1 ? 8 : (dist == 2 ? 5 : 3));
+        const uint16_t barColor = dist == 0 ? Red : (dist <= 2 ? RedDark : Divider);
+        canvas_.fillSmoothRoundRect(15 + i * 10, 162 - h / 2, 6, h, 2, barColor);
     }
-    footer(mode && mode->stop ? "Stop" : "", "", mode && mode->stop ? "" : "Check camera");
+
+    dock(mode && mode->stop ? "STOP REC" : "", "", mode && mode->stop ? "" : "Check cam", true);
 }
 
 void RemoteUI::drawSaved(const CameraSave& saved) {
     const uint32_t elapsed = now_ - saved.at;
-    constexpr int Y = 99;
-    segments(canvas_, Y, std::min<uint32_t>(12, 1 + elapsed / 32), Teal, false);
-    checkMark(canvas_, Y, std::min(1.0f, elapsed / 420.0f), Teal);
-    heading("SAVED", 151, White);
-    text(saved.media == CameraMedia::Photo ? "PHOTO" : "VIDEO", Center, 176, Teal, 2, true);
+    constexpr int Y = 92;
+    drawHudBrackets(canvas_, Center - 46, Y - 42, 92, 84, 10, TealSoft);
+    drawSegments(canvas_, Y, std::min<uint32_t>(12, 1 + elapsed / 30), Teal, Teal, TealSoft, false, 29);
+    drawCheckMark(canvas_, Y, std::min(1.0f, elapsed / 380.0f), Teal);
+    heading("SAVED", 150, Teal);
+    canvas_.fillSmoothRoundRect(30, 166, 75, 20, 4, Surface);
+    text(saved.media == CameraMedia::Photo ? "PHOTO" : "VIDEO", Center, 176, White, 1, true);
+}
+
+void RemoteUI::drawConfirmOff() {
+    constexpr int Y = 86;
+    drawHudBrackets(canvas_, Center - 46, Y - 40, 92, 80, 12, RedDark);
+    canvas_.fillArc(Center, Y, 30, 27, 0, 360, RedGlow);
+    canvas_.fillArc(Center, Y, 26, 23, 0, 360, Red);
+    drawIcon(canvas_, Power, Center - 13, Y - 13, 26, Red, Background);
+    heading("POWER OFF", 146, Red);
+    canvas_.fillSmoothRoundRect(16, 162, 103, 20, 4, Surface);
+    text("Shut down cam?", Center, 172, Muted, 1, true);
+    dock("OFF", "BACK", "A: Confirm  B: Cancel", true);
 }
 
 void RemoteUI::drawHome(const RemoteUIState& state, const Insta360BLE& camera) {
     const auto* mode = cameraModeSpec(camera.mode());
     const auto work = camera.work();
     const char* feedback = camera.feedback();
+
     if (!camera.ready()) {
-        drawLink(camera);
+        drawLink(state, camera);
     } else if (work != CameraWork::None) {
-        if (mode) text(mode->label, Center, 52, Muted, 2, true);
-        segments(canvas_, 99, (now_ / 60) % 12, work == CameraWork::Stopping ? Teal : Cyan, true);
-        const uint8_t icon = work == CameraWork::Stopping ? Storage :
-                             work == CameraWork::PowerOff ? Power : work == CameraWork::Photo ? Photo : Video;
-        drawIcon(canvas_, icon, Center - 12, 87, 24, White);
-        heading(workText(work), 152, White);
-        footer("", "", "Please wait");
+        constexpr int Y = 86;
+        const bool stopping = work == CameraWork::Stopping;
+        const bool off = work == CameraWork::PowerOff;
+        drawHudBrackets(canvas_, Center - 46, Y - 40, 92, 80, 10, off ? RedDark : (stopping ? TealSoft : CyanSoft));
+        drawSegments(canvas_, Y, (now_ / 60) % 12,
+                     off ? Red : (stopping ? Teal : Cyan),
+                     off ? RedDark : (stopping ? Teal : CyanMid),
+                     off ? RedGlow : (stopping ? TealSoft : CyanSoft), true, 29);
+        const uint8_t icon = stopping ? Storage : (off ? Power : (work == CameraWork::Photo ? Photo : Video));
+        drawIcon(canvas_, icon, Center - 13, Y - 13, 26, White, Background);
+        heading(workText(work), 146, White);
+        if (mode) {
+            canvas_.fillSmoothRoundRect(24, 162, 87, 20, 4, Surface);
+            text(shortModeHeading(camera.mode()), Center, 172, Muted, 1, true);
+        }
+        dock("", "", "Please wait");
     } else if (camera.continuousCapture()) {
         drawCapture(camera);
     } else if (state.countdown) {
-        text("SELF-TIMER", Center, 55, Cyan, 2, true);
-        text(String(state.countdown), Center, 111, White, 7, true);
-        text("Single photo", Center, 167, Muted, 2, true);
-        footer("Cancel");
+        drawHudBrackets(canvas_, Center - 46, 48, 92, 118, 12, CyanSoft);
+        text("SELF-TIMER", Center, 64, Cyan, 1, true);
+        text(String(state.countdown), Center, 112, White, 7, true);
+        text("3s PHOTO", Center, 150, Muted, 1, true);
+        dock("CANCEL", "", "", true);
     } else if (recentSave(camera, now_)) {
         drawSaved(camera.lastSave());
     } else if (camera.capturing()) {
-        segments(canvas_, 99, (now_ / 60) % 12, Cyan, true);
-        drawIcon(canvas_, Photo, Center - 12, 87, 24, White);
-        heading("Capturing", 151, White);
-        footer("", "", "Please wait");
+        drawHudBrackets(canvas_, Center - 46, 46, 92, 80, 10, CyanSoft);
+        drawSegments(canvas_, 86, (now_ / 60) % 12, Cyan, CyanMid, CyanSoft, true, 29);
+        drawIcon(canvas_, Photo, Center - 13, 73, 26, White, Background);
+        heading("SHOOT", 146, White);
+        dock("", "", "Please wait");
     } else if (now_ - linkAt_ < LinkedMs) {
-        drawLink(camera);
+        drawLink(state, camera);
     } else if (!mode || !camera.captureKnown()) {
-        drawIcon(canvas_, Info, Center - 16, 73, 32, Cyan);
-        text(!mode ? "Unknown mode" : "Checking status", Center, 135, White, 2, true);
-        if (*feedback) text(feedback, Center, 173, Amber, 1, true);
-        footer("", camera.captureKnown() ? "Modes" : "", "Hold B: Menu");
+        drawHudBrackets(canvas_, Center - 46, 46, 92, 80, 10, CyanSoft);
+        drawIcon(canvas_, Info, Center - 14, 72, 28, Cyan, Background);
+        heading(!mode ? "MODE?" : "SYNCING", 146, White);
+        if (*feedback) text(feedback, Center, 172, Amber, 1, true);
+        dock("", "", "Hold B: Menu");
     } else {
-        const bool single = camera.mode() == CameraMode::Photo;
-        if (mode->option == 40) aperture(canvas_, Center, 91, Cyan);
-        else {
-            canvas_.drawCircle(Center, 91, 25, Divider);
-            drawIcon(canvas_, Video, Center - 15, 76, 30, Cyan);
-        }
-        String label(mode->label);
-        label.toUpperCase();
-        heading(label, 141, White);
-        text(*feedback ? feedback : (single && state.selfTimer ? "Self-timer 3s" : "READY"),
-             Center, 174, *feedback ? Muted : Cyan, 2, true);
-        footer(single ? (state.selfTimer ? "Timer" : "Shoot") : "Start", "Modes", "Hold B: Menu");
+        const bool isPhoto = camera.mode() == CameraMode::Photo;
+        const bool photoFamily = mode->option == 40;
+        drawHudBrackets(canvas_, Center - 46, 42, 92, 84, 10, CyanSoft);
+        drawIcon(canvas_, photoFamily ? Photo : Video, Center - LargeIconSize / 2, 84 - LargeIconSize / 2,
+                 LargeIconSize, Cyan, Background);
+
+        heading(shortModeHeading(camera.mode()), 146, White);
+
+        const bool showNotice = hasActiveNotice(state, now_);
+        const char* pillText = showNotice ? state.notice : (*feedback ? feedback : (isPhoto && state.selfTimer ? "TIMER 3S" : "READY"));
+        const uint16_t pillCol = showNotice ? Amber : (*feedback ? Muted : Teal);
+        canvas_.fillSmoothRoundRect(16, 162, 103, 20, 4, Surface);
+        text(pillText, Center, 172, pillCol, 1, true);
+
+        const char* aLabel = isPhoto ? (state.selfTimer ? "TIMER" : "SHOOT") : "REC";
+        const char* bLabel = isPhoto ? "VIDEO" : "PHOTO";
+        dock(aLabel, bLabel, "Hold A:Off  B:Menu", false,
+             isPhoto ? (state.selfTimer ? Blank : Photo) : Video, isPhoto ? Video : Photo);
     }
 }
 
-void RemoteUI::row(int y, const char* label, const String& value, bool selected, uint8_t icon) {
-    const uint16_t fg = selected ? Background : White;
-    canvas_.fillRoundRect(7, y, 121, 23, 4, selected ? Cyan : Surface);
-    if (icon) drawIcon(canvas_, icon, 12, y + 5, 13, selected ? Background : Cyan);
+void RemoteUI::row(int y, const char* label, const String& value, bool selected, uint8_t icon, bool disabled) {
+    const uint16_t bg = selected ? Cyan : (disabled ? SurfaceDim : Surface);
+    const uint16_t fg = selected ? Background : (disabled ? Disabled : White);
+    const uint16_t ic = selected ? Background : (disabled ? Disabled : Cyan);
+    const uint16_t vc = selected ? Background : (disabled ? Disabled : Muted);
+
+    canvas_.fillSmoothRoundRect(6, y, 123, 24, 5, bg);
+    if (!selected && !disabled) {
+        canvas_.fillSmoothRoundRect(6, y + 4, 2, 16, 1, CyanSoft);
+    }
+    if (icon) drawIcon(canvas_, icon, 12, y + 5, 14, ic, bg);
+
     const int x = icon ? 31 : 13;
     canvas_.setTextSize(1);
-    canvas_.setFont(&lgfx::fonts::Font0);
-    const int right = 123 - canvas_.textWidth(value);
-    canvas_.setFont(&lgfx::fonts::Font2);
-    const int font = x + canvas_.textWidth(label) < right - 3 ? 2 : 1;
-    text(label, x, y + 11, fg, font);
-    text(value, right, y + 11, selected ? Background : Muted, 1);
+    canvas_.setFont(pickFont(1));
+    const int valW = value.length() ? canvas_.textWidth(value) : 0;
+    const int right = 124 - valW;
+
+    canvas_.setFont(pickFont(2));
+    const int labelFont = (x + canvas_.textWidth(label) < right - 4) ? 2 : 1;
+    text(label, x, y + 12, fg, labelFont);
+    if (valW > 0) text(value, right, y + 12, vc, 1);
 }
 
 void RemoteUI::drawProfiles(const RemoteUIState& state) {
-    text("BLE PROFILE", 10, 42, White);
-    row(64, "UCD2 remote", state.profile == RemoteProfile::Ucd2 ? "NOW" : "",
+    text("BLE PROFILE", 8, 43, Cyan, 2);
+    row(62, "UCD2", state.profile == RemoteProfile::Ucd2 ? "NOW" : "",
         state.cursor == static_cast<uint8_t>(RemoteProfile::Ucd2), Video);
-    row(103, "Mini HID", state.profile == RemoteProfile::MiniHid ? "NOW" : "",
+    row(94, "Mini HID", state.profile == RemoteProfile::MiniHid ? "NOW" : "",
         state.cursor == static_cast<uint8_t>(RemoteProfile::MiniHid), Bluetooth);
-    row(142, "iPhone Update", "", state.cursor == UpdateMenuIndex, Stick);
-    const bool showNotice = *state.notice && now_ - state.noticeAt < NoticeMs;
-    text(showNotice ? state.notice : "Select to restart", Center, 180, showNotice ? Amber : Muted, 2, true);
-    footer("Select", "Next", "Hold B: Back");
+
+    const bool showNotice = hasActiveNotice(state, now_);
+    canvas_.fillSmoothRoundRect(12, 142, 111, 22, 4, Surface);
+    text(showNotice ? state.notice : "Select to reboot", Center, 153, showNotice ? Amber : Muted, 1, true);
+    dock("APPLY", "NEXT", "Hold B: Back");
 }
 
 void RemoteUI::drawMiniHid(const RemoteUIState& state) {
     const auto& hid = state.hid;
-    const bool wakeReady = hid.secure && hid.subscribed;
-    text("PAIRING PROBE", 10, 42, Cyan, 2);
-    if (hid.advertising) {
-        segments(canvas_, 89, (now_ / 65) % 12, Cyan, true);
-        drawIcon(canvas_, Bluetooth, Center - 12, 77, 24, Cyan);
-        heading("Advertising", 137, White);
-        text("Find Stick on camera", Center, 162, Muted, 1, true);
+    const bool hidReady = hid.secure && hid.subscribed;
+    const bool canWake = hid.available && !hid.waking && (hidReady || hid.orbitAvailable);
+    const char* detail = "";
+    text("MINI HID", 8, 42, Cyan, 2);
+    if (hid.waking) {
+        drawHudBrackets(canvas_, Center - 46, 54, 92, 76, 10, CyanSoft);
+        drawSegments(canvas_, 92, (now_ / 65) % 12, Cyan, CyanMid, CyanSoft, true, 28);
+        drawIcon(canvas_, Wake, Center - 14, 78, 28, Cyan, Background);
+        heading("WAKING", 148, White);
+        detail = "ORBIT wake request";
     } else if (hid.linked) {
-        row(62, "Camera link", "OK", false, Bluetooth);
-        row(96, "Bond + ENC", hid.secure ? "OK" : "WAIT", false, Info);
-        row(130, "Wake CCCD", hid.subscribed ? "OK" : "WAIT", wakeReady, Power);
-        text(wakeReady ? "Wake test ready" : "Waiting for camera", Center, 168, wakeReady ? Teal : Muted, 2, true);
+        row(58, "Link", "OK", false, Link);
+        row(88, "Bond", hid.secure ? "OK" : "PAIRING", false, Info);
+        row(118, "Wake", hidReady ? "HID" : (hid.orbitAvailable ? "ORBIT" : "--"), false, Wake);
+        if (!canWake) detail = "Connect via UCD2";
+    } else if (hid.advertising) {
+        drawHudBrackets(canvas_, Center - 46, 54, 92, 76, 10, CyanSoft);
+        drawSegments(canvas_, 92, (now_ / 65) % 12, Cyan, CyanMid, CyanSoft, true, 26);
+        drawIcon(canvas_, Bluetooth, Center - 12, 80, 24, Cyan, Background);
+        heading("ADV ON", 148, White);
+        detail = hid.orbitAvailable ? "Pair on camera" : "Connect via UCD2";
     } else {
-        drawIcon(canvas_, Bluetooth, Center - 14, 75, 28, Muted);
-        heading(hid.available ? "Idle" : "Unavailable", 137, White);
-        if (hid.available) text("Start a broadcast window", Center, 161, Muted, 1, true);
+        drawHudBrackets(canvas_, Center - 46, 54, 92, 76, 10, Divider);
+        drawIcon(canvas_, Bluetooth, Center - 12, 80, 24, Muted, Background);
+        heading(hid.available ? "IDLE" : "ERROR", 148, White);
+        if (hid.available) detail = hid.orbitAvailable ? "Camera offline" : "Connect via UCD2";
     }
-    if (*state.notice && now_ - state.noticeAt < NoticeMs) text(state.notice, Center, 190, Amber, 1, true);
-    footer(wakeReady ? "Wake" : "", hid.available && !hid.linked ? "Advertise" : "", "Hold B: Profile");
+    const bool showNotice = hasActiveNotice(state, now_);
+    text(showNotice ? state.notice : detail, Center, 172, showNotice ? Amber : Muted, 1, true);
+    dock(canWake ? (hidReady ? "HID" : "ORBIT") : "", hid.available && !hid.linked && !hid.waking ? "ADV" : "", "Hold B: Profile",
+         false, Wake, Bluetooth);
 }
 
 void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
     const char* title = "";
-    const char* action = "Select";
+    const char* action = "OK";
     uint8_t count = 0;
     const bool offlinePower = state.page == RemotePage::Power && !camera.ready();
     switch (state.page) {
@@ -445,24 +791,31 @@ void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
         case RemotePage::Image:
             title = "IMAGE";
             count = static_cast<uint8_t>(ImageOption::Count);
-            action = camera.mode() == CameraMode::Video && ImageControls[state.cursor].count ? "Edit" : "";
+            action = camera.mode() == CameraMode::Video && ImageControls[state.cursor].count ? "EDIT" : "";
             break;
-        case RemotePage::EditImage: title = imageControl(state.edit).label; count = imageControl(state.edit).count; action = "Apply"; break;
+        case RemotePage::EditImage: title = imageControl(state.edit).label; count = imageControl(state.edit).count; action = "SET"; break;
         case RemotePage::Camera: title = "CAMERA"; count = 3; break;
-        case RemotePage::Power: title = "POWER"; count = offlinePower ? 2 : 3; break;
-        case RemotePage::ConfirmOff: title = "Power off?"; count = 2; break;
+        case RemotePage::Power:
+            title = "POWER";
+            count = (offlinePower ? 2 : 3) + (camera.hasSavedCamera() ? 1 : 0);
+            break;
         default: break;
     }
-    text(title, 10, 42, White, 2);
-    if (offlinePower) {
-        segments(canvas_, 92, 9, Cyan, false);
-        drawIcon(canvas_, Power, Center - 14, 78, 28, Cyan);
+
+    text(title, 8, 42, Cyan, 2);
+    const uint8_t visibleRows = 4;
+    if (count > visibleRows) {
+        const String idx = String(state.cursor + 1) + '/' + count;
+        canvas_.setFont(pickFont(1));
+        text(idx, 128 - canvas_.textWidth(idx), 42, Muted, 1);
     }
-    const uint8_t first = state.cursor < 5 ? 0 : state.cursor - 4;
-    for (uint8_t i = first; i < count && i - first < 5; ++i) {
+
+    const uint8_t first = state.cursor < visibleRows ? 0 : state.cursor - (visibleRows - 1);
+    for (uint8_t i = first; i < count && i - first < visibleRows; ++i) {
         const char* label = "";
         String value;
         uint8_t icon = Blank;
+        bool disabled = false;
         switch (state.page) {
             case RemotePage::Modes:
                 label = CameraModes[i].label;
@@ -470,79 +823,105 @@ void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
                 if (i == static_cast<uint8_t>(camera.mode())) value = "NOW";
                 break;
             case RemotePage::Menu: {
-                static const char* labels[MainMenuCount] = {"Image", "Self-timer", "Camera", "Power", "Info", "BLE Profile"};
-                static const uint8_t icons[MainMenuCount] = {Settings, Timer, Photo, Power, Info, Bluetooth};
+                static const char* labels[MainMenuCount] = {
+                    "Modes", "Image", "Timer", "Camera", "Power", "Info", "Bright", "BLE"
+                };
+                static const uint8_t icons[MainMenuCount] = {
+                    Modes, Settings, Timer, Photo, Power, Info, Sun, Bluetooth
+                };
                 label = labels[i];
                 icon = icons[i];
-                if (i == 1) value = state.selfTimer ? "3s" : "Off";
+                if (i == ModesMenuIndex || i == ImageMenuIndex || i == CameraMenuIndex) disabled = !camera.ready();
+                if (i == TimerMenuIndex) value = state.selfTimer ? "3s" : "Off";
+                else if (i == BrightnessMenuIndex) value = brightnessLabel(state.brightnessIndex);
                 break;
             }
             case RemotePage::Image:
                 label = ImageControls[i].label;
                 value = imageValue(camera, static_cast<ImageOption>(i));
                 icon = i <= 1 ? ZoomIcon : i == 2 ? Grid : Settings;
+                disabled = camera.mode() != CameraMode::Video || !ImageControls[i].count;
                 break;
             case RemotePage::EditImage:
                 label = imageControl(state.edit).choices[i].label;
                 break;
             case RemotePage::Camera: {
-                static const char* labels[] = {"Mute", "Grid", "Sync time"};
+                static const char* labels[] = {"Mute", "Grid", "Clock"};
                 label = labels[i];
                 icon = i == 0 ? Audio : i == 1 ? Grid : Timer;
                 if (i == 0) value = toggleValue(camera.toggle(CameraToggle::Mute));
                 else if (i == 1) value = toggleValue(camera.toggle(CameraToggle::Grid));
-                else value = state.clockReady ? "Ready" : "No clock";
+                else value = state.clockReady ? "Sync" : "None";
                 break;
             }
             case RemotePage::Power:
                 if (offlinePower) {
-                    label = i == 0 ? "Wake camera" : "Reconnect";
-                    icon = i == 0 ? Power : Bluetooth;
+                    if (i == 0) {
+                        const bool saved = camera.hasSavedCamera();
+                        label = saved ? "Wake cam" : "Link";
+                        icon = saved ? Wake : Link;
+                    } else if (i == 1) {
+                        label = "Scan";
+                        icon = Scan;
+                    } else {
+                        label = "Forget";
+                        icon = Unlink;
+                    }
                 } else {
-                    static const char* labels[] = {"Power off", "BT wake-up", "Reconnect"};
+                    static const char* labels[] = {"Power off", "BT wake", "Reconnect", "Forget"};
+                    static const uint8_t icons[] = {Power, Wake, Link, Unlink};
                     label = labels[i];
-                    icon = i == 0 ? Power : Bluetooth;
+                    icon = icons[i];
                     if (i == 1) value = toggleValue(camera.toggle(CameraToggle::Wake));
                 }
                 break;
-            case RemotePage::ConfirmOff:
-                label = i == 0 ? "Cancel" : "Power off";
-                icon = i == 0 ? Blank : Power;
-                break;
             default: break;
         }
-        row((offlinePower ? 126 : 56) + (i - first) * 25, label, value, i == state.cursor, icon);
+        row(55 + (i - first) * 29, label, value, i == state.cursor, icon, disabled);
     }
+
+    const bool showNotice = hasActiveNotice(state, now_);
     const char* feedback = camera.feedback();
-    if (*feedback) text(feedback, 10, 192, Cyan, 1);
-    else if (count > 5) text(String(state.cursor + 1) + '/' + count, 10, 192, Muted, 1);
-    footer(action, "Next", "Hold B: Back");
+    if (showNotice) text(state.notice, Center, 180, Amber, 1, true);
+    else if (*feedback) text(feedback, Center, 180, Cyan, 1, true);
+    dock(action, "NEXT", "Hold B: Back");
 }
 
 void RemoteUI::drawInfo(const RemoteUIState& state, const Insta360BLE& camera) {
     const auto& info = camera.info();
-    text("INFO", 10, 42, White);
-    if (!camera.ready()) text("Camera offline", 10, 58, Muted, 1);
-    auto battery = [&](int y, uint8_t icon, const char* label, int level) {
-        drawIcon(canvas_, icon, 9, y - 7, 15, Cyan);
-        text(label, 31, y, White, 2);
-        text(level < 0 ? "--" : String(level) + '%', 99, y, White, 1);
-        canvas_.fillRoundRect(31, y + 11, 95, 5, 2, Surface);
-        if (level > 0) canvas_.fillRect(31, y + 11, std::max(1, std::min(level, 100) * 95 / 100), 5, Cyan);
+    text("INFO", 8, 42, Cyan, 2);
+    if (!camera.ready()) text("OFFLINE", 82, 42, Amber, 1);
+
+    auto batteryCard = [&](int y, uint8_t icon, const char* label, int level, bool active) {
+        canvas_.fillSmoothRoundRect(6, y, 123, 30, 5, Surface);
+        drawIcon(canvas_, icon, 12, y + 6, 15, active ? Cyan : Disabled, Surface);
+        text(label, 32, y + 11, active ? White : Muted, 2);
+        const String pct = level < 0 ? "--" : String(level) + '%';
+        canvas_.setFont(pickFont(1));
+        canvas_.setTextSize(1);
+        text(pct, 123 - canvas_.textWidth(pct), y + 11, active ? White : Muted, 1);
+        canvas_.fillSmoothRoundRect(32, y + 22, 91, 4, 2, Background);
+        if (level > 0) {
+            const int fillW = std::max(4, std::min(level, 100) * 91 / 100);
+            canvas_.fillSmoothRoundRect(32, y + 22, fillW, 4, 2, batteryColor(level, active));
+        }
     };
-    battery(73, Photo, "Camera", info.battery);
-    battery(109, Stick, "Stick", state.stickBattery);
-    canvas_.drawFastHLine(8, 139, 119, Divider);
-    drawIcon(canvas_, Storage, 9, 148, 16, Cyan);
+
+    batteryCard(54, Photo, "AcePro3", info.battery, camera.ready());
+    batteryCard(89, Stick, "StickS3", state.stickBattery, true);
+
+    canvas_.fillSmoothRoundRect(6, 124, 123, 33, 5, Surface);
+    drawIcon(canvas_, Storage, 12, 132, 16, info.totalBytes ? Cyan : Disabled, Surface);
     if (info.totalBytes) {
         constexpr double BytesPerGB = 1000000000.0;
-        const char* storage = info.cardLocation == 2 ? "INT" : (info.cardLocation == 3 ? "SD" : "Store");
-        text(String(info.freeBytes / BytesPerGB, 1) + " GB Free", 31, 153, White);
-        text(String(storage) + " / " + String(info.totalBytes / BytesPerGB, 1) + " GB", 31, 170, Muted, 1);
+        const char* storage = info.cardLocation == 2 ? "INT" : (info.cardLocation == 3 ? "SD" : "MEM");
+        text(String(info.freeBytes / BytesPerGB, 1) + "G Free", 32, 134, White, 2);
+        text(String(storage) + " / " + String(info.totalBytes / BytesPerGB, 1) + " GB", 32, 149, Muted, 1);
     } else {
-        text(info.cardState < 0 ? "Storage --" : "Storage unavailable", 31, 153, Muted, 1);
+        text(info.cardState < 0 ? "Storage --" : "No card", 32, 141, Muted, 1);
     }
-    text(info.firmware, 8, 190, Muted, 1);
-    text(info.serial, 8, 199, Muted, 1);
-    footer(camera.ready() ? "Refresh" : "", "", "Hold B: Back");
+
+    if (info.firmware.length()) text(info.firmware, 8, 168, Muted, 1);
+    if (info.serial.length()) text(info.serial, 8, 181, Muted, 1);
+    dock(camera.ready() ? "SYNC" : "", "", "Hold B: Back");
 }

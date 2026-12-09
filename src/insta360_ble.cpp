@@ -1,4 +1,5 @@
 #include "insta360_ble.h"
+#include "camera_wake.h"
 #include "config.h"
 
 #include <algorithm>
@@ -35,15 +36,6 @@ void notify(NimBLERemoteCharacteristic* characteristic, uint8_t* data, size_t si
 
 bool reached(uint32_t now, uint32_t deadline) {
     return static_cast<int32_t>(now - deadline) >= 0;
-}
-
-bool serialSuffix(const String& serial) {
-    if (serial.length() < 6) return false;
-    for (size_t i = serial.length() - 6; i < serial.length(); ++i) {
-        const char c = serial[i];
-        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z'))) return false;
-    }
-    return true;
 }
 
 String stringField(View body, uint32_t field) {
@@ -95,7 +87,7 @@ void Insta360BLE::begin() {
     if (prefs_.begin("camera", false)) {
         savedAddress_ = prefs_.getString("address");
         savedSuffix_ = prefs_.getString("suffix");
-        if (savedSuffix_.length() != 6 || !serialSuffix(savedSuffix_)) savedSuffix_ = "";
+        if (!camera_wake::validSuffix(savedSuffix_)) savedSuffix_ = "";
         savedSuffix_.toCharArray(cameraLabel_, sizeof(cameraLabel_));
     }
 
@@ -299,6 +291,25 @@ void Insta360BLE::reconnect() {
     beginScan(5000);
 }
 
+void Insta360BLE::forgetCamera() {
+    if (link_ == CameraLink::Connecting) {
+        show("Please wait");
+        return;
+    }
+    if (ready() && !guardIdle()) return;
+    disconnect();
+    prefs_.remove("address");
+    prefs_.remove("suffix");
+    savedAddress_ = "";
+    savedSuffix_ = "";
+    cameraLabel_[0] = '\0';
+    rejectedAddress_ = "";
+    rejectedUntil_ = 0;
+    autoScan_ = true;
+    show("Target cleared");
+    beginScan(5000);
+}
+
 void Insta360BLE::wakeCamera() {
     if (tryWake_ || wakeRetryScan_ || link_ == CameraLink::Waking || link_ == CameraLink::Connecting ||
         link_ == CameraLink::Syncing || ready()) return;
@@ -313,28 +324,13 @@ void Insta360BLE::wakeCamera() {
 }
 
 void Insta360BLE::startWakeBroadcast() {
-    uint8_t data[] = {
-        0x02, 0x01, 0x05, 0x1B, 0xFF, 0x4C, 0x00, 0x02, 0x15,
-        0x09, 'O', 'R', 'B', 'I', 'T', 0x09, 0xFF, 0x0F, 0x00,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xE4, 0x01
-    };
-    static_assert(sizeof(data) == 31, "ORBIT requires a 31-byte legacy advertisement");
-    std::memcpy(data + 19, savedSuffix_.c_str(), 6);
-    NimBLEAdvertisementData packet;
-    packet.addData(reinterpret_cast<char*>(data), sizeof(data));
-    auto* advertising = NimBLEDevice::getAdvertising();
-    advertising->setAdvertisementType(BLE_GAP_CONN_MODE_UND);
-    advertising->setScanResponse(false);
-    advertising->setMinInterval(160);
-    advertising->setMaxInterval(160);
-    advertising->setAdvertisementData(packet);
-    if (!advertising->start(5)) {
+    if (!camera_wake::startOrbit(savedSuffix_)) {
         show("Wake broadcast failed");
         nextScanAt_ = millis() + 2500;
         return;
     }
     link_ = CameraLink::Waking;
-    linkDeadline_ = millis() + 5000;
+    linkDeadline_ = millis() + camera_wake::OrbitDurationMs;
     show("ORBIT broadcast");
 }
 
@@ -385,8 +381,9 @@ void Insta360BLE::updateLink() {
 }
 
 void Insta360BLE::saveCameraTarget() {
-    if (!serialSuffix(info_.serial)) return;
+    if (info_.serial.length() < 6) return;
     const String suffix = info_.serial.substring(info_.serial.length() - 6);
+    if (!camera_wake::validSuffix(suffix)) return;
     const String address(client_->getPeerAddress().toString().c_str());
     if (savedSuffix_ != suffix) prefs_.putString("suffix", suffix);
     if (savedAddress_ != address) prefs_.putString("address", address);
