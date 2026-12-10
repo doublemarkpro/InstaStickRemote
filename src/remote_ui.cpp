@@ -556,6 +556,7 @@ void RemoteUI::drawColor(const RemoteUIState& state) {
     row(ListY + RowStep * 2, "Green", String(color.G8()), state.cursor == GreenColorIndex, Blank);
     row(ListY + RowStep * 3, "Blue", String(color.B8()), state.cursor == BlueColorIndex, Blank);
     row(ListY + RowStep * 4, "Reset", "", state.cursor == ResetColorIndex, Blank);
+    if (hasActiveNotice(state, now_)) text(state.notice, Center, Height - 8, Amber, 1, true, PanelWidth);
 }
 
 void RemoteUI::drawMiniHid(const RemoteUIState& state) {
@@ -624,10 +625,10 @@ void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
                 break;
             case RemotePage::Menu: {
                 static const char* labels[MainMenuCount] = {
-                    "Modes", "Image", "Camera", "Power", "Info", "Settings"
+                    "Modes", "Image", "Camera", "Power", "Settings", "Info"
                 };
                 static const uint8_t icons[MainMenuCount] = {
-                    Modes, Settings, Photo, Power, Info, Settings
+                    Modes, Settings, Photo, Power, Settings, Info
                 };
                 label = labels[i];
                 icon = icons[i];
@@ -641,7 +642,6 @@ void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
                 icon = icons[i];
                 if (i == TimerSettingIndex) value = state.selfTimer ? "3s" : "Off";
                 else if (i == BrightnessSettingIndex) value = brightnessLabel(state.brightnessIndex);
-                else if (i == ColorSettingIndex) value = accentHex(accentColor_);
                 break;
             }
             case RemotePage::Image:
@@ -685,7 +685,17 @@ void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
                 break;
             default: break;
         }
-        row(ListY + (i - first) * RowStep, label, value, i == state.cursor, icon, disabled);
+        const int y = ListY + (i - first) * RowStep;
+        const bool selected = i == state.cursor;
+        row(y, label, value, selected, icon, disabled);
+        if (state.page == RemotePage::Settings && i == ColorSettingIndex) {
+            constexpr int SwatchWidth = 20;
+            constexpr int SwatchHeight = 15;
+            const int x = PanelX + PanelWidth - SwatchWidth - 6;
+            const int top = y + (RowHeight - SwatchHeight) / 2;
+            canvas_.fillSmoothRoundRect(x, top, SwatchWidth, SwatchHeight, 3, accentColor_);
+            canvas_.drawRoundRect(x, top, SwatchWidth, SwatchHeight, 3, selected ? selectedInk_ : accentInk_);
+        }
     }
 
     const bool showNotice = hasActiveNotice(state, now_);

@@ -24,6 +24,7 @@ bool screenAwake = true;
 bool forceRedraw = false;
 bool followConnection = false;
 int32_t clockOffset = 0;
+uint16_t savedAccentColor = LCD_DEFAULT_ACCENT;
 
 uint8_t activeBrightness() {
     const uint8_t index = ui.brightnessIndex < LCD_BRIGHTNESS_COUNT ? ui.brightnessIndex : LCD_DEFAULT_BRIGHTNESS_INDEX;
@@ -35,7 +36,8 @@ void loadUiSettings() {
     if (!settings.begin("stick-ui", true)) return;
     const uint8_t brightness = settings.getUChar("bright", LCD_DEFAULT_BRIGHTNESS_INDEX);
     if (brightness < LCD_BRIGHTNESS_COUNT) ui.brightnessIndex = brightness;
-    ui.accentColor = settings.getUShort("accent", LCD_DEFAULT_ACCENT);
+    savedAccentColor = settings.getUShort("accent", LCD_DEFAULT_ACCENT);
+    ui.accentColor = savedAccentColor;
     settings.end();
 }
 
@@ -60,12 +62,20 @@ void adjustAccent(uint8_t step) {
     }
     if (color.raw == ui.accentColor) return;
     ui.accentColor = color.raw;
-    Preferences settings;
-    if (settings.begin("stick-ui", false)) {
-        settings.putUShort("accent", ui.accentColor);
-        settings.end();
-    }
     forceRedraw = true;
+}
+
+bool saveAccent() {
+    if (ui.accentColor == savedAccentColor) return true;
+
+    Preferences settings;
+    if (!settings.begin("stick-ui", false)) return false;
+    const auto written = settings.putUShort("accent", ui.accentColor);
+    settings.end();
+    if (written != sizeof(ui.accentColor)) return false;
+
+    savedAccentColor = ui.accentColor;
+    return true;
 }
 
 void openPage(RemotePage page, uint8_t cursor = 0) {
@@ -409,7 +419,10 @@ void holdB() {
         case RemotePage::Modes: openPage(RemotePage::Menu, ModesMenuIndex); break;
         case RemotePage::Menu: openPage(RemotePage::Home); break;
         case RemotePage::Settings: openPage(RemotePage::Menu, SettingsMenuIndex); break;
-        case RemotePage::Color: openPage(RemotePage::Settings, ColorSettingIndex); break;
+        case RemotePage::Color:
+            if (saveAccent()) openPage(RemotePage::Settings, ColorSettingIndex);
+            else notice("Color save failed");
+            break;
         case RemotePage::Image: openPage(RemotePage::Menu, ImageMenuIndex); break;
         case RemotePage::EditImage: openPage(RemotePage::Image, static_cast<uint8_t>(ui.edit)); break;
         case RemotePage::Camera: openPage(RemotePage::Menu, CameraMenuIndex); break;

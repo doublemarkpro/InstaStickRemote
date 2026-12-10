@@ -2,6 +2,8 @@
 
 用 M5Stack StickS3 的两颗操作键和 135×240 竖屏控制 Insta360 Ace Pro 3。固件通过 `BE80/BE81/BE82` 使用 UCD2 协议，依据相机固件 `v1.0.161` 的实测记录实现。
 
+这是独立的非官方兼容项目。Insta360、Ace Pro 3 和 M5Stack 名称用于标明兼容设备。
+
 ## Windows 一键烧录
 
 [下载旧版 StickS3 一键烧录 ZIP](firmware/StickS3-Flasher-Windows-x64-iPhone-OTA.zip)。适用于 Windows 10 / 11 x64，可离线烧录，无需安装 Python、PlatformIO 或编译固件。包内包含支持 iPhone 蓝牙升级的双模式固件和首次烧录所需的启动组件。本文截图中的新版界面请用 [PlatformIO 编译并烧录](#编译和串口)。
@@ -44,7 +46,7 @@
 - **Power** 可重新连接或关闭相机。先连上相机并将 **BT wake** 设为 **On**，相机关机后可选择 **Wake** 唤醒并回连。Stick 会记住所连接相机的序列号后缀和 BLE 地址。
 - **Settings → Timer** 切换普通拍照的 3 秒自拍。自拍开启时，甩动 Stick 也可触发倒计时。可以在 `include/config.h` 关闭体感触发。
 - **Settings → Bright** 用 A 在 `Low`、`Med`、`High`、`Max`、`Min` 间循环。`Min` 是最暗档，亮度会随重启保留。
-- **Settings → Color** 可调界面强调色。短按 B 选择 RGB 通道，短按 A 微调，长按 A 快速跳档。选 **Reset** 后按 A 恢复默认蓝色。顶部色块显示当前 RGB565 色值对应的十六进制颜色，改动即时生效并自动保存。
+- **Settings → Color** 可调界面强调色。短按 B 选择 RGB 通道，短按 A 微调，长按 A 快速跳档。选 **Reset** 后按 A 恢复默认蓝色。顶部色块实时预览并显示色号，长按 B 保存并返回。若出现 `Color save failed`，可再次长按 B 重试。
 
 Stick 的独立电源键保留硬件电源功能。空闲 30 秒关闭背光，空闲 5 分钟自动关闭 Stick。
 
@@ -100,3 +102,10 @@ Stick 的独立电源键保留硬件电源功能。空闲 30 秒关闭背光，�
 串口（115200）分别记录连入、安全请求、加密与绑定、Report Map（`2A4B`）读取和 CCCD。屏幕显示 **BLE BOND / Paired** 和 **WAKE METHOD / HID** 后，让相机自动熄屏，短按正面 A 一次，观察机身屏幕和相册。A 发送标准 HID `System Wake Up` 候选的按下与释放。该报告和 PnP ID 均为实验值，Ace Pro 3 的绑定及亮屏效果待实机验证。
 
 Android Lab 已实测 `3 → 12` 可拍照亮屏并删除测试照，`3 → 6` 两次仍有照片落盘。 [Android Lab 实测记录](https://github.com/doublemarkpro/AcePro3RemoteAndroid/blob/main/docs/FEATURES_AND_PROTOCOL.md#2026-12-08-拍摄亮屏与取消实测)
+
+## 许可与第三方组件
+
+本项目尚未指定项目级的开源许可证。各第三方组件适用其上游许可。
+
+- [M5Unified](https://github.com/m5stack/M5Unified/blob/master/LICENSE) 和 [M5GFX](https://github.com/m5stack/M5GFX/blob/master/LICENSE) 使用 MIT 许可。[NimBLE-Arduino](https://github.com/h2zero/NimBLE-Arduino/blob/master/LICENSE) 使用 Apache-2.0 许可。
+- 旧版 Windows 烧录包附有 Espressif esptool 的许可证、说明和对应源码包。[esptool 说明](tools/sticks3-flasher/esptool-NOTICE.txt)

@@ -34,7 +34,7 @@ adb install -r UCD2Lab-debug.apk
 
 1. 相机开机，确保“蓝牙唤醒/蓝牙”是开的；
 2. 「设备」页点 **扫描 12s**；
-3. 列表里点相机（名字通常是序列号后 6 位，如 `GK8NHE`）；
+3. 列表里点相机（名字通常是序列号后 6 位，如 `ABC123`）；
 4. 连接成功会自动：请求 MTU → 发现服务 → 订阅 `BE82` → 查一次拍摄状态；
 5. 状态栏显示 `已连接 … | MTU 517 | BE82 已订阅` 即可发指令。
 
@@ -104,7 +104,7 @@ adb install -r UCD2Lab-debug.apk
 generated : 2026-12-08 07:40:12
 app       : 1.0
 phone     : Xiaomi 2206122SC / Android 14 (SDK 34)
-camera    : 已连接 GK8NHE
+camera    : 已连接 ABC123
 mtu       : 517
 duration  : 83 s
 

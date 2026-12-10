@@ -43,7 +43,7 @@ python tools/ucd2_probe.py build --code 3
 
 ## 二、在线：连接相机
 
-默认按广播名 `GK8NHE` 过滤，也可以 `--address AA:BB:CC:DD:EE:FF`。所有命令都支持
+默认按相机服务或可识别的广播名查找。可用 `--name ABC123` 指定广播名（请换成自己的相机后缀），或用 `--address AA:BB:CC:DD:EE:FF` 指定地址。所有命令都支持
 `--log-dir`（默认 `logs/`，JSONL，每帧一行）、`--timeout`（默认 1.5 s）、`--delay`（默认 60 ms）、`-v`。
 
 ### 1. 先看 GATT 表（0 风险）

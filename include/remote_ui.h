@@ -12,9 +12,9 @@ constexpr uint8_t ModesMenuIndex      = 0;
 constexpr uint8_t ImageMenuIndex      = 1;
 constexpr uint8_t CameraMenuIndex   = 2;
 constexpr uint8_t PowerMenuIndex    = 3;
-constexpr uint8_t InfoMenuIndex     = 4;
-constexpr uint8_t SettingsMenuIndex = 5;
-constexpr uint8_t MainMenuCount     = SettingsMenuIndex + 1;
+constexpr uint8_t SettingsMenuIndex = 4;
+constexpr uint8_t InfoMenuIndex     = 5;
+constexpr uint8_t MainMenuCount     = InfoMenuIndex + 1;
 
 constexpr uint8_t TimerSettingIndex      = 0;
 constexpr uint8_t BrightnessSettingIndex = 1;

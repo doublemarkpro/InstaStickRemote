@@ -14,12 +14,12 @@ Examples
   python tools/ucd2_probe.py selftest
   python tools/ucd2_probe.py decode lab_log.txt
   python tools/ucd2_probe.py build --code 8 --body "08 28 08 29"
-  python tools/ucd2_probe.py gatt --name GK8NHE
-  python tools/ucd2_probe.py recon --name GK8NHE
-  python tools/ucd2_probe.py sweep-options --name GK8NHE --start 0 --end 195
-  python tools/ucd2_probe.py sweep-photo --name GK8NHE --modes 6,7,11,12,21,27
-  python tools/ucd2_probe.py sweep-codes --name GK8NHE --start 0 --end 260
-  python tools/ucd2_probe.py listen --name GK8NHE --seconds 120
+  python tools/ucd2_probe.py gatt --name ABC123
+  python tools/ucd2_probe.py recon --name ABC123
+  python tools/ucd2_probe.py sweep-options --name ABC123 --start 0 --end 195
+  python tools/ucd2_probe.py sweep-photo --name ABC123 --modes 6,7,11,12,21,27
+  python tools/ucd2_probe.py sweep-codes --name ABC123 --start 0 --end 260
+  python tools/ucd2_probe.py listen --name ABC123 --seconds 120
 
 Live mode writes to BE81 with response, subscribes to BE82, and reassembles
 UCD2 frames across notification boundaries.  Every request/notification is
@@ -1636,7 +1636,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     def live_parser(name: str, help_text: str) -> argparse.ArgumentParser:
         live = sub.add_parser(name, help=help_text)
-        live.add_argument("--name", default="GK8NHE", help="advertised name fragment (default GK8NHE)")
+        live.add_argument("--name", help="camera advertised name fragment, prioritized over automatic discovery")
         live.add_argument("--address", default=None, help="BLE address (Windows MAC)")
         live.add_argument("--timeout", type=float, default=1.5, help="reply timeout seconds")
         live.add_argument("--delay", type=int, default=60, help="delay between requests ms")

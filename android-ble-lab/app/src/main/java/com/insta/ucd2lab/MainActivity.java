@@ -230,7 +230,7 @@ public class MainActivity extends Activity implements BleLab.Listener, Probe.Hos
         });
         disconnectButton.setEnabled(false);
         page.addView(row(scanButton, stopScanButton, disconnectButton));
-        TextView hint = text("点击设备连接；名字通常等于序列号后 6 位，如 GK8NHE。", 11.5f, MUTED);
+        TextView hint = text("点击设备连接；名字通常等于序列号后 6 位，如 ABC123。", 11.5f, MUTED);
         hint.setPadding(dp(4), dp(2), dp(4), dp(6));
         page.addView(hint);
 
