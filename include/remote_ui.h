@@ -18,9 +18,9 @@ constexpr uint8_t MainMenuCount     = InfoMenuIndex + 1;
 
 constexpr uint8_t TimerSettingIndex      = 0;
 constexpr uint8_t BrightnessSettingIndex = 1;
-constexpr uint8_t ProfileSettingIndex    = 2;
-constexpr uint8_t ColorSettingIndex      = 3;
-constexpr uint8_t SettingsCount          = ColorSettingIndex + 1;
+constexpr uint8_t ColorSettingIndex      = 2;
+constexpr uint8_t ProfileSettingIndex    = 3;
+constexpr uint8_t SettingsCount          = ProfileSettingIndex + 1;
 
 constexpr uint8_t RedColorIndex   = 0;
 constexpr uint8_t GreenColorIndex = 1;
@@ -86,7 +86,8 @@ private:
     void homeDetail(const char* label, const String& value, uint16_t color);
     void homeCameraDetail(const Insta360BLE& camera);
     void homePanel(const char* label, uint16_t color);
-    void activityCard(const char* label, const char* title, uint8_t icon, uint16_t color, bool spinning = false);
+    void activityCard(const char* label, const char* title, uint8_t icon, uint16_t statusColor, bool spinning = false);
+    void drawThemedMenuIcon(uint8_t icon, int x, int y);
     void row(int y, const char* label, const String& value, bool selected, uint8_t icon, bool disabled = false);
 
     M5Canvas canvas_{&M5.Display};
@@ -101,6 +102,7 @@ private:
     bool fontsLoaded_ = false;
     uint16_t accentColor_ = LCD_DEFAULT_ACCENT;
     uint16_t accentInk_ = LCD_DEFAULT_ACCENT;
+    uint16_t accentIconBackground_ = 0;
     uint16_t selectedInk_ = 0xFFFF;
     CameraLink shownLink_ = CameraLink::Offline;
     uint32_t linkAt_ = 0;

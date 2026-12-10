@@ -57,8 +57,9 @@ constexpr int RingRadius = 42;
 constexpr int RingInnerRadius = 39;
 constexpr int IconTileSize = LargeIconSize + 12;
 constexpr int IconTileRadius = 8;
-// Blitting writes the whole square. Leave clearance beyond its corners.
-static_assert(2 * (RingInnerRadius - 1) * (RingInnerRadius - 1) > LargeIconSize * LargeIconSize,
+constexpr int RingBackingRadius = RingInnerRadius - 2;
+// Blitting writes the whole square. Its corners must fit inside the round backing.
+static_assert(2 * RingBackingRadius * RingBackingRadius >= LargeIconSize * LargeIconSize,
               "The spinner must clear the icon bitmap");
 
 uint16_t tintPixel(uint16_t color, uint16_t background, int level) {
@@ -226,11 +227,20 @@ void RemoteUI::setAccent(uint16_t color) {
     const float whiteContrast = 1.05f / (light + 0.05f);
     selectedInk_ = darkContrast >= whiteContrast ? Background : White;
 
-    // Keep small text and icons readable on the dark surfaces with any accent.
+    // Lighten small text for contrast. Keep the chosen hue and saturation in the bitmaps.
     const float minInkLight = 4.5f * (luminance(SurfaceHi) + 0.05f) - 0.05f;
     accentInk_ = color;
     for (int level = 1; level <= 15 && luminance(accentInk_) < minInkLight; ++level) {
         accentInk_ = tintPixel(White, color, level);
+    }
+
+    accentIconBackground_ = Surface;
+    constexpr float IconContrast = 3.0f;
+    if (light + 0.05f < IconContrast * (luminance(Surface) + 0.05f)) {
+        const float minBackgroundLight = IconContrast * (light + 0.05f) - 0.05f;
+        for (int level = 1; level <= 15 && luminance(accentIconBackground_) < minBackgroundLight; ++level) {
+            accentIconBackground_ = tintPixel(White, Surface, level);
+        }
     }
 }
 
@@ -336,22 +346,25 @@ void RemoteUI::homePanel(const char* label, uint16_t color) {
     text(label, PanelX + 19, MainY + 12, color, 1, false, PanelWidth - 24);
 }
 
-void RemoteUI::activityCard(const char* label, const char* title, uint8_t icon, uint16_t color, bool spinning) {
-    homePanel(label, color);
-    uint16_t iconBackground = Surface;
+void RemoteUI::activityCard(const char* label, const char* title, uint8_t icon, uint16_t statusColor, bool spinning) {
+    homePanel(label, statusColor);
+    uint16_t iconBackground = accentIconBackground_;
+    const bool needsLightBacking = iconBackground != Surface;
     if (spinning) {
+        if (needsLightBacking) canvas_.fillCircle(Center, MainIconY, RingBackingRadius, iconBackground);
         const int angle = (now_ / 12) % 360;
-        canvas_.fillArc(Center, MainIconY, RingRadius, RingRadius - 2, 0, 360, Border);
-        canvas_.fillArc(Center, MainIconY, RingRadius, RingInnerRadius, angle, angle + 100, color);
+        canvas_.fillArc(Center, MainIconY, RingRadius, RingRadius - 2, 0, 360,
+                        needsLightBacking ? iconBackground : Border);
+        canvas_.fillArc(Center, MainIconY, RingRadius, RingInnerRadius, angle, angle + 100, accentColor_);
     } else {
-        iconBackground = tintPixel(color, Surface, 2);
+        if (!needsLightBacking) iconBackground = tintPixel(accentColor_, Surface, 2);
         canvas_.fillSmoothRoundRect(Center - IconTileSize / 2, MainIconY - IconTileSize / 2,
                                     IconTileSize, IconTileSize, IconTileRadius, iconBackground);
         canvas_.drawRoundRect(Center - IconTileSize / 2, MainIconY - IconTileSize / 2,
                               IconTileSize, IconTileSize, IconTileRadius,
-                              tintPixel(color, Surface, 5));
+                              tintPixel(accentColor_, iconBackground, 5));
     }
-    blitIcon(canvas_, icon, Center, MainIconY, LargeIconSize, color, iconBackground);
+    blitIcon(canvas_, icon, Center, MainIconY, LargeIconSize, accentColor_, iconBackground);
     heading(title, MainTitleY, White);
 }
 
@@ -387,7 +400,6 @@ void RemoteUI::drawLink(const RemoteUIState& state, const Insta360BLE& camera) {
     const char* detailLabel = camera.hasSavedCamera() ? "LAST CAMERA" : "CAMERA";
     const char* detail = camera.hasSavedCamera() ? camera.deviceLabel() : "No camera linked";
     const auto link = camera.link();
-    const bool ready = link == CameraLink::Ready;
     const bool retrying = camera.reconnectPending();
     Icon icon = Offline;
     switch (link) {
@@ -422,13 +434,14 @@ void RemoteUI::drawLink(const RemoteUIState& state, const Insta360BLE& camera) {
             break;
     }
 
-    const uint16_t accent = ready ? Teal : (link == CameraLink::Offline && !retrying ? Amber : accentInk_);
+    const uint16_t statusColor = link == CameraLink::Offline && !retrying ? Amber : accentInk_;
     const bool tracing = link == CameraLink::Scanning || link == CameraLink::Waking;
     const bool spinning = link == CameraLink::Connecting || link == CameraLink::Syncing;
-    activityCard("CAMERA LINK", title, icon, accent, spinning);
-    if (tracing) drawIconOutline(canvas_, now_ - linkAt_, accent);
+    activityCard("CAMERA LINK", title, icon, statusColor, spinning);
+    if (tracing) drawIconOutline(canvas_, now_ - linkAt_, accentColor_);
     const bool showNotice = hasActiveNotice(state, now_);
-    homeDetail(showNotice ? "STATUS" : detailLabel, showNotice ? state.notice : detail, showNotice ? Amber : accent);
+    homeDetail(showNotice ? "STATUS" : detailLabel, showNotice ? state.notice : detail,
+               showNotice ? Amber : statusColor);
 }
 
 void RemoteUI::drawCapture(const Insta360BLE& camera) {
@@ -451,8 +464,8 @@ void RemoteUI::drawCapture(const Insta360BLE& camera) {
 }
 
 void RemoteUI::drawSaved(const CameraSave& saved) {
-    activityCard("CAPTURE", "Saved", Saved, Teal);
-    homeDetail("MEDIA", saved.media == CameraMedia::Photo ? "Photo" : "Video", Teal);
+    activityCard("CAPTURE", "Saved", Saved, accentInk_);
+    homeDetail("MEDIA", saved.media == CameraMedia::Photo ? "Photo" : "Video", accentInk_);
 }
 
 void RemoteUI::drawConfirmOff(const Insta360BLE& camera) {
@@ -498,24 +511,34 @@ void RemoteUI::drawHome(const RemoteUIState& state, const Insta360BLE& camera) {
         else homeDetail("CAMERA", camera.deviceLabel(), accentInk_);
     } else {
         const bool timer = camera.mode() == CameraMode::Photo && state.selfTimer;
-        activityCard(timer ? "SELF-TIMER READY" : "READY", mode->label, mode->option == 40 ? Photo : Video, Teal);
+        activityCard(timer ? "SELF-TIMER READY" : "READY", mode->label, mode->option == 40 ? Photo : Video, accentInk_);
         if (hasActiveNotice(state, now_)) homeDetail("STATUS", state.notice, Amber);
         else if (*feedback) homeDetail("STATUS", feedback, accentInk_);
-        else if (timer) homeDetail("PHOTO DELAY", "3 seconds", Teal);
+        else if (timer) homeDetail("PHOTO DELAY", "3 seconds", accentInk_);
         else homeCameraDetail(camera);
     }
+}
+
+void RemoteUI::drawThemedMenuIcon(uint8_t icon, int x, int y) {
+    if (icon >= IconCount) return;
+    if (accentIconBackground_ != Surface) {
+        constexpr int BackingSize = SmallIconSize + 4;
+        canvas_.fillSmoothRoundRect(x - BackingSize / 2, y - BackingSize / 2,
+                                    BackingSize, BackingSize, 4, accentIconBackground_);
+    }
+    blitIcon(canvas_, icon, x, y, SmallIconSize, accentColor_, accentIconBackground_);
 }
 
 void RemoteUI::row(int y, const char* label, const String& value, bool selected, uint8_t icon, bool disabled) {
     const bool highlighted = selected && !disabled;
     const uint16_t bg = highlighted ? accentColor_ : Surface;
     const uint16_t fg = highlighted ? selectedInk_ : (disabled ? Disabled : White);
-    const uint16_t ic = highlighted ? selectedInk_ : (disabled ? Disabled : accentInk_);
     constexpr int Right = PanelX + PanelWidth - 5;
     const int centerY = y + RowHeight / 2;
     canvas_.fillSmoothRoundRect(PanelX, y, PanelWidth, RowHeight, 4, bg);
     if (selected) canvas_.drawRoundRect(PanelX, y, PanelWidth, RowHeight, 4, accentInk_);
-    blitIcon(canvas_, icon, 18, centerY, SmallIconSize, ic, bg);
+    if (highlighted || disabled) blitIcon(canvas_, icon, 18, centerY, SmallIconSize, fg, bg);
+    else drawThemedMenuIcon(icon, 18, centerY);
 
     const int x = icon == Blank ? 11 : 32;
     int valueFont = 2;
@@ -567,11 +590,11 @@ void RemoteUI::drawMiniHid(const RemoteUIState& state) {
     const char* detail = "";
     if (hid.waking) {
         activityCard("MINI HID", "Waking", Wake, accentInk_);
-        drawIconOutline(canvas_, now_, accentInk_);
+        drawIconOutline(canvas_, now_, accentColor_);
         detailLabel = "ORBIT WAKE";
         detail = "Sending signal";
     } else if (hid.linked) {
-        activityCard("MINI HID", "Connected", Link, Teal);
+        activityCard("MINI HID", "Connected", Link, accentInk_);
         detailLabel = canWake ? "WAKE METHOD" : "LINK STATUS";
         detail = canWake ? (hidReady ? "HID" : "ORBIT") : "Connect via UCD2";
     } else if (hid.advertising) {
@@ -636,8 +659,8 @@ void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
                 break;
             }
             case RemotePage::Settings: {
-                static const char* labels[SettingsCount] = {"Timer", "Bright", "BLE Mode", "Color"};
-                static const uint8_t icons[SettingsCount] = {Timer, Sun, Bluetooth, Grid};
+                static const char* labels[SettingsCount] = {"Timer", "Bright", "Color", "BLE Mode"};
+                static const uint8_t icons[SettingsCount] = {Timer, Sun, Grid, Bluetooth};
                 label = labels[i];
                 icon = icons[i];
                 if (i == TimerSettingIndex) value = state.selfTimer ? "3s" : "Off";
@@ -712,7 +735,8 @@ void RemoteUI::drawInfo(const Insta360BLE& camera) {
     if (!ready) text("Offline", 89, 60, Amber, 1);
 
     canvas_.fillSmoothRoundRect(PanelX, 75, PanelWidth, 58, 4, Surface);
-    blitIcon(canvas_, Storage, 19, 104, SmallIconSize, info.totalBytes ? accentInk_ : Disabled, Surface);
+    if (info.totalBytes) drawThemedMenuIcon(Storage, 19, 104);
+    else blitIcon(canvas_, Storage, 19, 104, SmallIconSize, Disabled, Surface);
     if (info.totalBytes) {
         const char* storage = info.cardLocation == 2 ? "INT" : (info.cardLocation == 3 ? "SD" : "MEM");
         text(String(info.freeBytes / BytesPerGB, 1) + " GB free", 32, 95, White, 2, false, 92);

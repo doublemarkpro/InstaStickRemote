@@ -46,7 +46,7 @@
 - **Power** 可重新连接或关闭相机。先连上相机并将 **BT wake** 设为 **On**，相机关机后可选择 **Wake** 唤醒并回连。Stick 会记住所连接相机的序列号后缀和 BLE 地址。
 - **Settings → Timer** 切换普通拍照的 3 秒自拍。自拍开启时，甩动 Stick 也可触发倒计时。可以在 `include/config.h` 关闭体感触发。
 - **Settings → Bright** 用 A 在 `Low`、`Med`、`High`、`Max`、`Min` 间循环。`Min` 是最暗档，亮度会随重启保留。
-- **Settings → Color** 可调界面强调色。短按 B 选择 RGB 通道，短按 A 微调，长按 A 快速跳档。选 **Reset** 后按 A 恢复默认蓝色。顶部色块实时预览并显示色号，长按 B 保存并返回。若出现 `Color save failed`，可再次长按 B 重试。
+- **Settings → Color** 位于 **Bright** 和 **BLE Mode** 之间。所选颜色用于主界面图标、菜单图标和扫描／唤醒动画。短按 B 选择 RGB 通道，短按 A 微调，长按 A 快速跳档。选 **Reset** 后按 A 恢复默认蓝色。顶部色块实时预览并显示色号，长按 B 保存并返回。若出现 `Color save failed`，可再次长按 B 重试。
 
 Stick 的独立电源键保留硬件电源功能。空闲 30 秒关闭背光，空闲 5 分钟自动关闭 Stick。
 
