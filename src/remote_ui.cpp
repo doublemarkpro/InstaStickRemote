@@ -304,7 +304,9 @@ void RemoteUI::drawTelemetry(const RemoteUIState& state, const Insta360BLE& came
     };
 
     batteryCard(PanelX, "STICK", state.stickBattery);
-    if (state.profile == RemoteProfile::MiniHid) {
+    if (state.profile == RemoteProfile::MiniHid && state.miniReady) {
+        batteryCard(RightX, "CAM LINK", state.miniStats.battery);
+    } else if (state.profile == RemoteProfile::MiniHid) {
         const auto& hid = state.hid;
         const char* label = hid.secure ? "Paired" : (hid.linked ? "Pairing" : "--");
         panel(RightX, "BLE BOND");
@@ -370,7 +372,10 @@ void RemoteUI::activityCard(const char* label, const char* title, uint8_t icon, 
 
 bool RemoteUI::animated(const RemoteUIState& state, const Insta360BLE& camera, uint32_t now) const {
     if (state.page != RemotePage::Home) return false;
-    if (state.profile == RemoteProfile::MiniHid) return state.hid.advertising || state.hid.waking;
+    if (state.profile == RemoteProfile::MiniHid) {
+        return state.hid.advertising || state.hid.waking || state.hid.syncing || state.miniPoweringOff || state.miniSwitching ||
+               (state.hid.linked && !state.miniReady && !state.miniWaiting);
+    }
     return (camera.link() != CameraLink::Offline && !camera.ready()) ||
            camera.work() != CameraWork::None || camera.capturing() || recentSave(camera, now) ||
            (shownLink_ == CameraLink::Ready && now - linkAt_ < LinkedMs);
@@ -450,7 +455,14 @@ void RemoteUI::drawCapture(const Insta360BLE& camera) {
 
     homePanel(photo ? "CAPTURING" : "RECORDING", Red);
 
-    const unsigned long seconds = camera.captureSeconds();
+    drawElapsed(camera.captureSeconds());
+    if (mode) heading(mode->label, MainTitleY, White);
+    if (mode && mode->stop) homeCameraDetail(camera);
+    else homeDetail("CAPTURE STATUS", "Check camera", Amber);
+}
+
+void RemoteUI::drawElapsed(uint32_t elapsedSeconds) {
+    const unsigned long seconds = elapsedSeconds;
     char elapsed[20];
     if (seconds >= 3600) {
         snprintf(elapsed, sizeof(elapsed), "%lu:%02lu:%02lu", seconds / 3600, (seconds / 60) % 60, seconds % 60);
@@ -458,9 +470,6 @@ void RemoteUI::drawCapture(const Insta360BLE& camera) {
         snprintf(elapsed, sizeof(elapsed), "%02lu:%02lu", seconds / 60, seconds % 60);
     }
     text(elapsed, Center, MainValueY, White, 7, true, PanelWidth - 12);
-    if (mode) heading(mode->label, MainTitleY, White);
-    if (mode && mode->stop) homeCameraDetail(camera);
-    else homeDetail("CAPTURE STATUS", "Check camera", Amber);
 }
 
 void RemoteUI::drawSaved(const CameraSave& saved) {
@@ -584,28 +593,74 @@ void RemoteUI::drawColor(const RemoteUIState& state) {
 
 void RemoteUI::drawMiniHid(const RemoteUIState& state) {
     const auto& hid = state.hid;
-    const bool hidReady = hid.secure && hid.subscribed;
-    const bool canWake = hid.available && !hid.waking && (hidReady || hid.orbitAvailable);
+    const bool ready = hid.linked && hid.secure && state.miniReady;
+    const bool showNotice = hasActiveNotice(state, now_);
+    if (!ready || showNotice || state.miniPoweringOff || state.miniSwitching) miniHintsAt_ = now_;
     const char* detailLabel = "LINK STATUS";
     const char* detail = "";
-    if (hid.waking) {
+    if (state.miniPoweringOff) {
+        activityCard("MINI HID", "Powering off", Power, Amber);
+        drawIconOutline(canvas_, now_, accentColor_);
+        detailLabel = "CAMERA POWER";
+        detail = "Sending request";
+    } else if (hid.syncing) {
+        activityCard("MINI HID", "Syncing", Link, accentInk_, true);
+        detailLabel = "CAMERA";
+        detail = "Reading status";
+    } else if (hid.waking) {
         activityCard("MINI HID", "Waking", Wake, accentInk_);
         drawIconOutline(canvas_, now_, accentColor_);
         detailLabel = "ORBIT WAKE";
         detail = "Sending signal";
+    } else if (state.miniStandby) {
+        activityCard("MINI HID", "Standby", Power, accentInk_);
+        detailLabel = "CAMERA WAKE";
+        detail = "Hold A 2s";
+    } else if (ready && state.miniRecording) {
+        homePanel("RECORDING", Red);
+        drawElapsed(state.miniSeconds);
+        const auto* mode = cameraModeSpec(state.miniMode);
+        heading(mode && mode->option == 41 ? mode->label : "Video", MainTitleY, White);
+        detailLabel = "A 1x  STOP";
+        detail = "A 2x Mark";
+    } else if (ready && state.miniSwitching) {
+        activityCard("MINI HID", "Switching", SwitchMode, accentInk_, true);
+        detailLabel = "CAMERA MODE";
+        detail = "Wait for camera";
+    } else if (ready) {
+        const auto* mode = cameraModeSpec(state.miniMode);
+        if (mode) activityCard("MINI HID  READY", mode->label, mode->option == 40 ? Photo : Video, accentInk_);
+        else activityCard("MINI HID", "Ready", Link, Teal);
+        // Alternate the two pairs of shortcuts in the existing two-line panel.
+        const bool holds = ((now_ - miniHintsAt_) / 4000u) % 2u;
+        detailLabel = holds ? "A 2s  CAMERA OFF" : (mode ? "A 1x  SHUTTER" : "MODE NOT SYNCED");
+        detail = holds ? "Hold B Settings" : "A 2x Mode";
+    } else if (hid.linked && state.miniWaiting) {
+        activityCard("MINI HID", "Reconnect", Bluetooth, Amber);
+        detailLabel = "CAMERA MENU";
+        detail = "Pair again";
     } else if (hid.linked) {
-        activityCard("MINI HID", "Connected", Link, accentInk_);
-        detailLabel = canWake ? "WAKE METHOD" : "LINK STATUS";
-        detail = canWake ? (hidReady ? "HID" : "ORBIT") : "Connect via UCD2";
-    } else if (hid.advertising) {
-        activityCard("MINI HID", "Advertising", Bluetooth, accentInk_, true);
-        detail = "Pair on camera";
+        activityCard("MINI HID", hid.secure ? "Handshake" : "Pairing", Link, accentInk_, true);
+        detail = hid.secure ? "Waiting for keys" : "Securing link";
+    } else if (hid.available) {
+        activityCard("MINI HID", hid.advertising ? "Advertising" : "Offline", Bluetooth,
+                     hid.advertising ? accentInk_ : Amber, hid.advertising);
+        detailLabel = hid.orbitAvailable ? "HOLD A 2s TO WAKE" : "HOLD B SETTINGS";
+        detail = hid.advertising ? "Pair on camera" : "B advertise";
     } else {
-        activityCard("MINI HID", hid.available ? "Offline" : "BLE error", Bluetooth, Amber);
-        detail = hid.available ? (hid.orbitAvailable ? "Ready to wake" : "Connect via UCD2") : "BLE unavailable";
+        activityCard("MINI HID", "BLE error", Bluetooth, Amber);
+        detail = "BLE unavailable";
     }
-    const bool showNotice = hasActiveNotice(state, now_);
-    homeDetail(showNotice ? "STATUS" : detailLabel, showNotice ? state.notice : detail, showNotice ? Amber : accentInk_);
+    if (showNotice) {
+        homeDetail("STATUS", state.notice, Amber);
+    } else if (ready && !state.miniPoweringOff && !state.miniSwitching && state.miniStats.totalBytes) {
+        const auto& stats = state.miniStats;
+        const char* label = stats.location == 2 ? "INTERNAL AT LINK" :
+                            stats.location == 3 ? "SD AT LINK" : "STORAGE AT LINK";
+        homeDetail(label, String(stats.freeBytes / BytesPerGB, 1) + " GB free", accentInk_);
+    } else {
+        homeDetail(detailLabel, detail, accentInk_);
+    }
 }
 
 void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
@@ -615,7 +670,7 @@ void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
     switch (state.page) {
         case RemotePage::Modes: title = "Modes"; count = CameraModeCount; break;
         case RemotePage::Menu: title = "Menu"; count = MainMenuCount; break;
-        case RemotePage::Settings: title = "Settings"; count = SettingsCount; break;
+        case RemotePage::Settings: title = "Settings"; count = settingsCount(state.profile); break;
         case RemotePage::Image: title = "Image"; count = static_cast<uint8_t>(ImageOption::Count); break;
         case RemotePage::EditImage: title = imageControl(state.edit).label; count = imageControl(state.edit).count; break;
         case RemotePage::Camera: title = "Camera"; count = 3; break;
@@ -659,12 +714,14 @@ void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
                 break;
             }
             case RemotePage::Settings: {
-                static const char* labels[SettingsCount] = {"Timer", "Bright", "Color", "BLE Mode"};
-                static const uint8_t icons[SettingsCount] = {Timer, Sun, Grid, Bluetooth};
+                static const char* labels[SettingsCount] = {"Screen", "Bright", "Color", "BLE Mode", "Timer"};
+                static const uint8_t icons[SettingsCount] = {Wake, Sun, Grid, Bluetooth, Timer};
                 label = labels[i];
                 icon = icons[i];
-                if (i == TimerSettingIndex) value = state.selfTimer ? "3s" : "Off";
+                if (i == ScreenSettingIndex) value = display_power::Presets[state.screenIndex].label;
+                else if (i == TimerSettingIndex) value = state.selfTimer ? "3s" : "Off";
                 else if (i == BrightnessSettingIndex) value = brightnessLabel(state.brightnessIndex);
+                else if (i == ProfileSettingIndex) value = state.profile == RemoteProfile::MiniHid ? "Mini" : "UCD2";
                 break;
             }
             case RemotePage::Image:
@@ -723,6 +780,16 @@ void RemoteUI::drawList(const RemoteUIState& state, const Insta360BLE& camera) {
 
     const bool showNotice = hasActiveNotice(state, now_);
     const char* feedback = camera.feedback();
+    if (state.page == RemotePage::Settings) {
+        if (state.profile == RemoteProfile::MiniHid)
+            text("Hold B to return", Center, 204, Muted, 1, true, PanelWidth);
+        if (state.cursor == ScreenSettingIndex) {
+            feedback = state.screenIndex == display_power::Linked ? "On when connected" :
+                       state.screenIndex == display_power::Always ? "No auto power off" : "Screen timeout";
+        } else {
+            feedback = "A select   B next";
+        }
+    }
     if (showNotice || *feedback) {
         text(showNotice ? state.notice : feedback, Center, Height - 8, showNotice ? Amber : accentInk_, 1, true, PanelWidth);
     }

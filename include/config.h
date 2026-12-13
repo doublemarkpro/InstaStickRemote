@@ -7,11 +7,7 @@ static constexpr const char* INSTA_SERVICE_UUID_PRIMARY = "0000be80-0000-1000-80
 static constexpr const char* INSTA_WRITE_UUID_PRIMARY   = "0000be81-0000-1000-8000-00805f9b34fb";
 static constexpr const char* INSTA_NOTIFY_UUID_PRIMARY  = "0000be82-0000-1000-8000-00805f9b34fb";
 
-// ===== Low-Power Settings =====
-// Dim / turn off LCD backlight after idle (BLE stays connected for instant shutter)
-static constexpr uint32_t SCREEN_OFF_TIMEOUT_MS = 30000;   // 30 seconds
-// Auto power-off / deep sleep after long idle (not recording)
-static constexpr uint32_t AUTO_SLEEP_TIMEOUT_MS = 300000;  // 5 minutes
+// ===== Backlight levels (idle policy is in display_power.h) =====
 // Keep the first four indices stable for presets already stored in NVS.
 static constexpr uint8_t LCD_BRIGHTNESS_LEVELS[] = {28, 60, 110, 180, 12};
 static constexpr uint8_t LCD_BRIGHTNESS_COUNT    = sizeof(LCD_BRIGHTNESS_LEVELS) / sizeof(LCD_BRIGHTNESS_LEVELS[0]);

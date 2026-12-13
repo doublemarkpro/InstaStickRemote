@@ -7,6 +7,7 @@
 namespace peer {
 bool begin();
 void update();
+void printHandshake();
 bool connected();
 bool shutterSubscribed();
 bool sendEdge(uint8_t value);
@@ -21,3 +22,10 @@ bool press(lab::Buttons::Key key);
 const char* label();
 const char* result();
 }  // namespace peer
+
+// ATT request counters are written on the NimBLE host task and read in loop().
+namespace lab_att {
+void reset();
+void print();
+void dumpTable();
+}  // namespace lab_att

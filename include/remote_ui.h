@@ -2,8 +2,10 @@
 
 #include <M5Unified.h>
 #include "config.h"
+#include "display_power.h"
 #include "insta360_ble.h"
 #include "mini_hid_probe.h"
+#include "mini_mode_sync.h"
 
 enum class RemotePage : uint8_t { Home, Modes, Menu, Image, EditImage, Camera, Power, ConfirmOff, Info, Settings, Color, Profiles };
 enum class RemoteProfile : uint8_t { Ucd2, MiniHid, Count };
@@ -16,11 +18,15 @@ constexpr uint8_t SettingsMenuIndex = 4;
 constexpr uint8_t InfoMenuIndex     = 5;
 constexpr uint8_t MainMenuCount     = InfoMenuIndex + 1;
 
-constexpr uint8_t TimerSettingIndex      = 0;
+constexpr uint8_t ScreenSettingIndex     = 0;
 constexpr uint8_t BrightnessSettingIndex = 1;
 constexpr uint8_t ColorSettingIndex      = 2;
 constexpr uint8_t ProfileSettingIndex    = 3;
-constexpr uint8_t SettingsCount          = ProfileSettingIndex + 1;
+constexpr uint8_t TimerSettingIndex      = 4; // UCD2 only
+constexpr uint8_t SettingsCount          = TimerSettingIndex + 1;
+constexpr uint8_t settingsCount(RemoteProfile profile) {
+    return profile == RemoteProfile::MiniHid ? TimerSettingIndex : SettingsCount;
+}
 
 constexpr uint8_t RedColorIndex   = 0;
 constexpr uint8_t GreenColorIndex = 1;
@@ -37,10 +43,20 @@ struct RemoteUIState {
     uint8_t countdown = 0;
     bool selfTimer = false;
     bool clockReady = false;
+    uint8_t screenIndex = display_power::Linked;
     uint8_t brightnessIndex = LCD_DEFAULT_BRIGHTNESS_INDEX;
     uint16_t accentColor = LCD_DEFAULT_ACCENT;
     RemoteProfile profile = RemoteProfile::Ucd2;
     mini_hid::Status hid;
+    CameraMode miniMode = CameraMode::Unknown;
+    mini_mode::Stats miniStats;
+    uint32_t miniSeconds = 0;
+    bool miniSwitching = false;
+    bool miniReady = false;
+    bool miniPoweringOff = false;
+    bool miniStandby = false;
+    bool miniRecording = false;
+    bool miniWaiting = false;
     const char* notice = "";
     uint32_t noticeAt = 0;
 };
@@ -73,6 +89,7 @@ private:
     void drawInfo(const Insta360BLE& camera);
     void drawLink(const RemoteUIState& state, const Insta360BLE& camera);
     void drawCapture(const Insta360BLE& camera);
+    void drawElapsed(uint32_t elapsedSeconds);
     void drawSaved(const CameraSave& saved);
     void drawProfiles(const RemoteUIState& state);
     void drawColor(const RemoteUIState& state);
@@ -106,5 +123,6 @@ private:
     uint16_t selectedInk_ = 0xFFFF;
     CameraLink shownLink_ = CameraLink::Offline;
     uint32_t linkAt_ = 0;
+    uint32_t miniHintsAt_ = 0;
     uint32_t now_ = 0;
 };

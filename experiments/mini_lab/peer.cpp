@@ -1,16 +1,19 @@
 #include "peer.h"
 #include "mini_hid_probe.h"
+#include "pairing.h"
+#include "mini_ce80.h"
 #include <atomic>
 
 namespace {
 constexpr uint16_t None = BLE_HS_CONN_HANDLE_NONE;
-std::atomic<uint16_t> handle{None}, r1{0};
+std::atomic<uint16_t> handle{None}, r1{0}, r2{0};
 std::atomic<uint32_t> generation{0}, changes{0};
 std::atomic<bool> subscribed{false}, overflow{false};
+std::atomic<unsigned> r1Writes{0}, r2Writes{0}, r1Restores{0}, r2Restores{0};
 
 // The host task only copies transient callback data. All discovery state,
 // frame reassembly and button decisions belong to loop().
-enum class Step { Hid, Services, Characteristics, Descriptors, Subscribe, Active, Error };
+enum class Step { Hid, Services, Characteristics, Descriptors, Subscribe, Active, Error, Reconnect };
 struct Event {
     uint32_t link;
     Step step;
@@ -28,6 +31,7 @@ ucd2::Receiver receiver;
 ucd2::Bytes writing;
 size_t offset;
 bool waiting, attempted;
+unsigned notifications, heartbeats;
 
 bool matches(const ble_uuid_any_t& uuid, uint16_t id) {
     if (uuid.u.type == BLE_UUID_TYPE_128) return NimBLEUUID(&uuid.u128) == NimBLEUUID(id);
@@ -39,9 +43,12 @@ void post(const Event& e) {
 }
 
 int gap(ble_gap_event* event, void*) {
+    ce80::observe(*event);
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
+            lab_att::reset();
+            r1Writes = r2Writes = r1Restores = r2Restores = 0;
             subscribed = false;
             ++generation;
             handle = event->connect.conn_handle;
@@ -56,14 +63,22 @@ int gap(ble_gap_event* event, void*) {
     case BLE_GAP_EVENT_ENC_CHANGE:
         Serial.printf("[LAB] encryption rc=%d\n", event->enc_change.status);
         break;
-    case BLE_GAP_EVENT_SUBSCRIBE:
-        if (event->subscribe.conn_handle == handle && event->subscribe.attr_handle == r1) {
-            subscribed = event->subscribe.cur_notify;
+    case BLE_GAP_EVENT_SUBSCRIBE: {
+        const auto& sub = event->subscribe;
+        if (sub.conn_handle != handle || (sub.attr_handle != r1 && sub.attr_handle != r2)) break;
+        const bool shutter = sub.attr_handle == r1;
+        if (shutter) {
+            subscribed = sub.cur_notify;
             ++changes;
-            Serial.printf("[LAB] R1 shutter notify=%u reason=%u\n",
-                          event->subscribe.cur_notify, event->subscribe.reason);
         }
+        if (sub.cur_notify && !sub.prev_notify) {
+            if (sub.reason == BLE_GAP_SUBSCRIBE_REASON_WRITE) ++(shutter ? r1Writes : r2Writes);
+            if (sub.reason == BLE_GAP_SUBSCRIBE_REASON_RESTORE) ++(shutter ? r1Restores : r2Restores);
+        }
+        Serial.printf("[LAB] %s notify=%u reason=%u\n", shutter ? "R1 shutter" : "R2 wake",
+                      sub.cur_notify, sub.reason);
         break;
+    }
     case BLE_GAP_EVENT_NOTIFY_RX: {
         const auto& in = event->notify_rx;
         if (in.conn_handle != handle || !in.om) break;
@@ -129,6 +144,21 @@ void fail(const char* message, int rc = 0) {
     waiting = false;
 }
 
+// An application deadline does not cancel the outstanding ATT transaction.
+// Retire this link. Only a new GAP session may re-enable either input path.
+void closeProbe(const char* message) {
+    const uint16_t conn = handle;
+    const auto pending = step;
+    step = Step::Reconnect;
+    waiting = false;
+    writing.clear();
+    Serial.printf("[BE80] step=%u %s; dropping pending ATT, no retry\n", unsigned(pending), message);
+    peer::printHandshake();
+    if (!peer::connected()) return;
+    const int rc = ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);
+    Serial.printf("[BE80] disconnect requested rc=%d; Mini advertising resumes on disconnect\n", rc);
+}
+
 void check(int rc) {
     deadline = millis() + 8000;
     if (rc) fail("GATT error", rc);
@@ -136,12 +166,18 @@ void check(int rc) {
 
 void incoming(const Event& e) {
     if (e.start != rx) return;
+    if (++notifications == 1) Serial.printf("[BE80] first BE82 RX bytes=%u\n", e.size);
     receiver.append({e.data, e.size});
     ucd2::Bytes frame;
     while (receiver.next(frame)) {
-        if (frame[5] != ucd2::PlainHeaderSize || frame[6] != 4) continue;
+        if (frame[5] != ucd2::PlainHeaderSize) continue;
         ucd2::Message message;
         if (!ucd2::decodeMessage({frame.data() + frame[5], ucd2::readLE32(frame.data() + 8)}, message)) continue;
+        if (frame[6] == 5 && message.code == 20601) {
+            if (++heartbeats == 1) Serial.println("[BE80] first BE82 heartbeat 20601");
+            continue;
+        }
+        if (frame[6] != 4 || step != Step::Active) continue;
         Serial.printf("[BE80] RX code=%u id=%lu\n", message.code, (unsigned long)message.id);
         buttons.receive(message, millis());
         if (buttons.ready()) Serial.printf("[BE80] %s %s\n", buttons.label(), buttons.result());
@@ -151,7 +187,7 @@ void incoming(const Event& e) {
 void process(const Event& e) {
     const uint16_t conn = handle;
     if (e.link != current || !peer::connected()) return;
-    if (step == Step::Active && e.step == Step::Active) return incoming(e);
+    if ((step == Step::Subscribe || step == Step::Active) && e.step == Step::Active) return incoming(e);
     if (e.step == Step::Subscribe && (step == Step::Subscribe || (step == Step::Active && waiting))) {
         if (e.status) return fail("Write failed", e.status);
         waiting = false;
@@ -188,6 +224,7 @@ void process(const Event& e) {
         if (!cccd) return fail("No BE82 CCCD");
         step = Step::Subscribe;
         const uint8_t on[] = {1, 0};
+        Serial.printf("[BE80] BE82 CCCD=%04X write request; waiting for ATT response\n", cccd);
         check(ble_gattc_write_flat(conn, cccd, on, sizeof(on), written, context()));
         break;
     }
@@ -221,7 +258,8 @@ bool begin() {
     // Install the listener before the existing Mini advertiser accepts a peer.
     NimBLEDevice::init("Insta360 Mini Remote");
     NimBLEDevice::setCustomGapHandler(gap);
-    mini_hid::begin();
+    mini_hid::begin(pairing::configure, ce80::install);
+    if (!mini_hid::status().available) return false;
     auto* server = NimBLEDevice::getServer();
     auto* hid = server ? server->getServiceByUUID("1812") : nullptr;
     if (!hid) return false;
@@ -231,9 +269,18 @@ bool begin() {
         const auto bytes = ref->getValue();
         if (bytes.size() != 2 || bytes[1] != 1) continue;
         if (bytes[0] == 1) r1 = input->getHandle();
-        Serial.printf("[LAB] R%u value=%04X reference=%04X\n", bytes[0], input->getHandle(), ref->getHandle());
+        if (bytes[0] == 2) r2 = input->getHandle();
+        Serial.printf("[LAB] R%u value=%04X ref2908=%02X %02X\n", bytes[0], input->getHandle(), bytes[0], bytes[1]);
     }
-    return r1 != 0;
+    return r1 != 0 && r2 != 0;
+}
+
+void printHandshake() {
+    lab_att::print();
+    ce80::print();
+    Serial.printf("[LAB] notify enables(write/restore) R1=%u/%u R2=%u/%u\n",
+                  r1Writes.load(), r1Restores.load(), r2Writes.load(), r2Restores.load());
+    if (attempted) Serial.printf("[BE80] BE82 RX=%u heartbeat=%u\n", notifications, heartbeats);
 }
 
 bool connected() { return handle != None && generation == current; }
@@ -274,12 +321,14 @@ bool press(lab::Buttons::Key key) {
 }
 
 const char* label() {
+    if (step == Step::Reconnect) return "Reconnect";
     if (step == Step::Active) return buttons.label();
     if (step == Step::Error) return reason;
     if (step == Step::Hid) return "HID";
     return "Discovering";
 }
 const char* result() {
+    if (step == Step::Reconnect) return "Wait for disconnect";
     if (step == Step::Error) return "Hold B for HID";
     if (step == Step::Active && buttons.ready()) return *buttons.result() ? buttons.result() : "Model confirmed";
     return "Please wait";
@@ -295,17 +344,20 @@ void update() {
         offset = 0;
         waiting = false;
         attempted = false;
+        notifications = heartbeats = 0;
         overflow = false;
     }
-    if (overflow.exchange(false) && selected()) fail("Queue full");
+    if (overflow.exchange(false) && selected() && step != Step::Error && step != Step::Reconnect)
+        return closeProbe("Queue full");
     Event e;
     while (xQueueReceive(events, &e, 0) == pdTRUE) process(e);
-    if (!connected() || !selected() || step == Step::Error) return;
-    if ((step != Step::Active || waiting) && lab::due(millis(), deadline)) return fail("GATT timeout");
-    if (step == Step::Active) {
-        buttons.tick(millis());
-        if (buttons.failed()) return fail(buttons.result());
-        writeNext();
+    if (!connected() || !selected() || step == Step::Error || step == Step::Reconnect) return;
+    if (step != Step::Active || waiting) {
+        if (lab::due(millis(), deadline)) closeProbe("GATT timeout");
+        return;
     }
+    buttons.tick(millis());
+    if (buttons.failed()) return fail(buttons.result());
+    writeNext();
 }
 }  // namespace peer

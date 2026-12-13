@@ -156,7 +156,23 @@ void blocked() {
 }
 }  // namespace
 
+static void ceShutter() {
+    lab::CeShutter key;
+    lab::CeShutter::Frame output{};
+    const lab::CeShutter::Frame first = {{0xFC,0xEF,0xFE,0x86,0,3,1,2,0}};
+    assert(key.take(1, 0xFFFFFF00u, output) && output == first);
+    assert(!key.take(1, 393, output));
+    assert(key.take(1, 394, output) && output[4] == 2);
+    for (unsigned i = 2; i <= 128; ++i) {
+        assert(key.take(1, 394 + (i-1)*650, output));
+        assert(output[4] == uint8_t(2*i));
+    }
+    assert(key.take(2, 83000, output) && output == first);
+    puts("PASS CE82 shutter, debounce, clock and sequence rollover, new subscription");
+}
+
 int main() {
+    ceShutter();
     clicks();
     actions();
     blocked();
