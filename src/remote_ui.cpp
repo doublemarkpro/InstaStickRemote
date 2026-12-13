@@ -411,8 +411,8 @@ void RemoteUI::drawLink(const RemoteUIState& state, const Insta360BLE& camera) {
         case CameraLink::Offline:
             if (retrying) {
                 title = "Reconnecting";
-                detailLabel = "LINK LOST";
-                detail = "Retrying once";
+                detailLabel = "AUTO RETRY";
+                detail = camera.retryCount() == 1 ? "Attempt 1 of 2" : "Attempt 2 of 2";
                 icon = Link;
             } else if (*camera.feedback()) {
                 detailLabel = "LINK STATUS";

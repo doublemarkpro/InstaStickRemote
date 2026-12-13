@@ -2,6 +2,7 @@
 #include "mini_mode_read.h"
 #include "mini_hid_probe.h"
 #include "config.h"
+#include "ble_controller.h"
 #include <NimBLEDevice.h>
 #include <Preferences.h>
 #include <atomic>
@@ -46,7 +47,7 @@ Snapshot readCamera() {
         return {};
     }
     // A fresh UCD2 session begins at message 1, sequence 1.
-    const uint32_t id = 1;
+    uint32_t id = 1;
     const auto frame = request(id);
     vTaskDelay(pdMS_TO_TICKS(afterWake ? 800 : 120));
     Serial.println("[MODE] GET_OPTIONS 40/41/11/20");
@@ -58,13 +59,21 @@ Snapshot readCamera() {
     Packet part;
     const uint32_t sent = millis();
     while (client->isConnected() && millis() - sent < 2800) {
+        // Retry this read only, within the original pre-read window. Either
+        // transaction may return first. Never release a live Mini to resync.
+        if (id == 1 && millis() - sent >= 1350) {
+            const auto retry = request(++id);
+            const bool queued = tx->writeValue(retry.data(), retry.size(), false);
+            Serial.printf("[MODE] GET_OPTIONS retry 1/1 queued=%u\n", queued);
+        }
         if (xQueueReceive(queue, &part, pdMS_TO_TICKS(30)) != pdTRUE) continue;
         buffer.append({part.data, part.size});
         while (buffer.next(reply)) {
             if (reply[5] != ucd2::PlainHeaderSize || reply[6] != 4) continue;
             ucd2::Message message{};
             if (!ucd2::decodeMessage({reply.data() + reply[5], ucd2::readLE32(reply.data() + 8)}, message)) continue;
-            if (message.id == id && message.code < 8192) return response(message, id);
+            if (message.id && message.id <= id && message.code < 8192)
+                return response(message, message.id);
         }
     }
     return {};
@@ -88,16 +97,7 @@ bool savedCamera() {
     if (!prefs.begin("camera", true)) return false;
     const auto address = prefs.getString("address");
     prefs.end();
-    if (address.length() != 17) return false;
-    const int count = NimBLEDevice::getNumBonds();
-    for (int i = 0; i < count; ++i) {
-        const auto peer = NimBLEDevice::getBondedAddress(i);
-        if (address == peer.toString().c_str()) {
-            target = peer;
-            return true;
-        }
-    }
-    return false;
+    return ble_controller::findBond(address, target);
 }
 } // namespace
 

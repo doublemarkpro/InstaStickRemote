@@ -36,6 +36,7 @@ bool useControllerAddress();
 WakeResult sendWake(bool offlineOnly = false);
 void update();
 void stop();
+bool released();
 Status status();
 
 }  // namespace mini_hid

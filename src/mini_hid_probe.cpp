@@ -1,5 +1,6 @@
 #include "mini_hid_probe.h"
 #include "camera_wake.h"
+#include "ble_controller.h"
 
 #include <Arduino.h>
 #include <NimBLEDevice.h>
@@ -39,7 +40,7 @@ WakePhase phase = WakePhase::Idle;
 uint32_t phaseDeadline = 0;
 uint32_t retryAdvertisingAt = 0;
 String cameraSuffix;
-bool enabled = false;
+std::atomic<bool> enabled{false};
 bool miniPacketInstalled = false;
 bool wakeFailed = false;
 mini_hid::ConfigurePairing configurePairing = nullptr;
@@ -90,11 +91,16 @@ void requestSecurity(uint16_t handle) {
 }
 
 class ConnectionLog : public NimBLEServerCallbacks {
-    void onConnect(NimBLEServer*, ble_gap_conn_desc* connection) override {
+    void onConnect(NimBLEServer* server, ble_gap_conn_desc* connection) override {
         const uint16_t handle = connection->conn_handle;
         wakeSubscriber = kDisconnected;
         ++linkGeneration;
         peer = handle;
+        // The last advertisement can still complete as we switch profiles.
+        if (!enabled) {
+            server->disconnect(handle);
+            return;
+        }
         Serial.printf("[MINI-HID] Connected handle=%u bonded=%u encrypted=%u\n",
                       handle, connection->sec_state.bonded, connection->sec_state.encrypted);
         if (centralFirst) {
@@ -182,10 +188,7 @@ void configureM21(const char* savedSuffix, PairingOptions& options) {
 bool useControllerAddress() {
     if (controllerAddress) return true;
     if (peer != kDisconnected || NimBLEDevice::getAdvertising()->isAdvertising()) return false;
-    ble_addr_t local{};
-    if (ble_hs_id_gen_rnd(0, &local) || ble_hs_id_set_rnd(local.val)) return false;
-    NimBLEDevice::setDeviceName("StickS3-Remote");
-    NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_RANDOM);
+    if (!ble_controller::selectAddress()) return false;
     controllerAddress = true;
     return true;
 }
@@ -376,12 +379,17 @@ void begin(ConfigurePairing configure, ExtendGatt extendGatt, PrepareLink prepar
 
 void stop() {
     enabled = false;
+    pendingSecurity = kDisconnected;
     phase = WakePhase::Idle;
     if (!hidServer) return;
     NimBLEDevice::getAdvertising()->stop();
     const uint16_t handle = peer;
     if (handle != kDisconnected) hidServer->disconnect(handle);
     pressedPeer = kDisconnected;
+}
+
+bool released() {
+    return peer.load() == kDisconnected && !ble_gap_adv_active();
 }
 
 Status status() {

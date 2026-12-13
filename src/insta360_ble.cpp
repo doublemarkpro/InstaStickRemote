@@ -1,5 +1,6 @@
 #include "insta360_ble.h"
 #include "camera_wake.h"
+#include "ble_controller.h"
 #include "config.h"
 
 #include <algorithm>
@@ -20,7 +21,6 @@ constexpr uint16_t Success = 200;
 constexpr uint32_t ScanDurationMs = 5000;
 constexpr uint32_t WakeProbeMs = 1500;
 constexpr uint32_t WakeScanMs = 15000;
-constexpr uint32_t ReconnectDelayMs = 1500;
 constexpr uint16_t ImageFields[] = {59, 53, 33, 63, 43, 35, 7, 31, 39, 26};
 static_assert(sizeof(ImageFields) / sizeof(*ImageFields) == static_cast<uint8_t>(ImageOption::Count), "Image option map is incomplete");
 
@@ -104,6 +104,11 @@ void Insta360BLE::begin() {
     }
     instance = this;
     NimBLEDevice::init("StickS3-Remote");
+    NimBLEAddress bonded;
+    if (ble_controller::findBond(savedAddress_, bonded)) {
+        const bool separate = ble_controller::selectAddress();
+        Serial.printf("[BLE] saved Mini bond, separate UCD2 address=%u\n", separate);
+    }
     NimBLEDevice::setPower(ESP_PWR_LVL_P6);
     NimBLEDevice::setMTU(517);
     auto* scan = NimBLEDevice::getScan();
@@ -116,7 +121,6 @@ void Insta360BLE::begin() {
 }
 
 void Insta360BLE::beginScan(uint32_t duration) {
-    reconnectPending_ = false;
     if (!candidates_ || !notifications_ || !connectionResults_) return;
     auto* scan = NimBLEDevice::getScan();
     scan->stop();
@@ -160,6 +164,7 @@ void Insta360BLE::connect(const Candidate& candidate) {
     NimBLEDevice::getScan()->stop();
     NimBLEDevice::getScan()->clearResults();
     link_ = CameraLink::Connecting;
+    afterWake_ = wakeRetryScan_;
     tryWake_ = false;
     wakeRetryScan_ = false;
     connectionCandidate_ = candidate;
@@ -208,14 +213,16 @@ void Insta360BLE::acceptConnection(const ConnectionResult& result) {
         connection_ = result.connection;
         link_ = CameraLink::Syncing;
         syncStep_ = 1;
+        syncNotBefore_ = millis() + (afterWake_ ? 800u : 150u);
         if (candidate.name[0]) snprintf(cameraLabel_, sizeof(cameraLabel_), "%.9s", candidate.name);
         Serial.printf("[BLE] Subscribed, MTU %u\n", client_->getMTU());
         return;
     }
-    rejectedAddress_ = NimBLEAddress(candidate.address).toString().c_str();
-    rejectedUntil_ = millis() + 4500;
-    resetLink();
-    show("Connect failed");
+    if (!hasSavedCamera()) {
+        rejectedAddress_ = NimBLEAddress(candidate.address).toString().c_str();
+        rejectedUntil_ = millis() + 4500;
+    }
+    retryConnection("Connect failed");
 }
 
 void Insta360BLE::onNotification(uint16_t connection, const uint8_t* data, size_t size) {
@@ -271,11 +278,24 @@ void Insta360BLE::resetLink() {
     queryMode_ = false;
     refreshInfo_ = false;
     refreshImage_ = false;
-    reconnectPending_ = false;
+}
+
+bool Insta360BLE::released() const {
+    return (!client_ || !client_->isConnected()) && !ble_gap_disc_active() && !ble_gap_adv_active();
+}
+
+void Insta360BLE::retryConnection(const char* reason) {
+    resetLink();
+    tryWake_ = wakeRetryScan_ = false;
+    show(reason);
+    if (retry_.schedule(millis(), hasSavedCamera())) {
+        Serial.printf("[UCD2] retry %u/2 in %lu ms\n", retry_.count(), (unsigned long)retry_.delayMs());
+    }
 }
 
 void Insta360BLE::disconnect() {
     if (link_ == CameraLink::Connecting) return;
+    retry_.reset();
     tryWake_ = false;
     wakeRetryScan_ = false;
     if (candidates_ && notifications_ && connectionResults_) {
@@ -317,6 +337,7 @@ void Insta360BLE::wakeCamera() {
         show("Connect once first");
         return;
     }
+    retry_.reset();
     tryWake_ = true;
     wakeRetryScan_ = false;
     beginScan(WakeProbeMs);
@@ -341,14 +362,13 @@ void Insta360BLE::updateLink() {
     }
     if (link_ == CameraLink::Syncing || ready()) {
         if (client_->isConnected()) return;
-        const bool wasReady = ready();
-        const bool shuttingDown = powerAccepted_;
-        resetLink();
-        if (wasReady && !shuttingDown) {
-            reconnectPending_ = true;
-            nextScanAt_ = now + ReconnectDelayMs;
+        if (powerAccepted_ || work_ == CameraWork::PowerOff) {
+            const bool accepted = powerAccepted_;
+            resetLink();
+            show(accepted ? "Camera off" : "Power off unconfirmed");
+        } else {
+            retryConnection("Link lost");
         }
-        show(shuttingDown ? "Camera off" : "Link lost");
         return;
     }
     if (link_ == CameraLink::Scanning) {
@@ -368,6 +388,8 @@ void Insta360BLE::updateLink() {
         } else if (wakeRetryScan_) {
             wakeRetryScan_ = false;
             show("Wake not confirmed");
+        } else if (retry_.count() > 0) {
+            retryConnection("Camera not found");
         } else {
             show("Camera not found");
         }
@@ -378,8 +400,10 @@ void Insta360BLE::updateLink() {
         wakeRetryScan_ = true;
         beginScan(WakeScanMs);
         if (scanningAfterWake()) show("Scanning after ORBIT");
-    } else if (link_ == CameraLink::Offline && reconnectPending_ && reached(now, nextScanAt_)) {
-        beginScan(ScanDurationMs);
+    } else if (link_ == CameraLink::Offline && retry_.pending()) {
+        const auto action = retry_.poll(now, released());
+        if (action == ConnectionRetry::Action::Scan) beginScan(ScanDurationMs);
+        if (action == ConnectionRetry::Action::Stop) show("Disconnect timeout");
     }
 }
 
@@ -426,7 +450,7 @@ bool Insta360BLE::guardIdle() {
 
 void Insta360BLE::request(Reply kind, uint16_t code, const Bytes& body, uint32_t timeout, bool encrypted) {
     if (!canSend()) {
-        requestFailed(kind, "BLE unavailable");
+        requestFailed(kind, "BLE unavailable", true);
         return;
     }
     if (++msgId_ >= MessageIdMask) msgId_ = 1;
@@ -452,7 +476,7 @@ void Insta360BLE::request(Reply kind, uint16_t code, const Bytes& body, uint32_t
         const size_t size = std::min(maxChunk, frame.size() - offset);
         if (!writeChar_->writeValue(frame.data() + offset, size, true)) {
             pending_ = {};
-            requestFailed(kind, "BLE write failed");
+            requestFailed(kind, "BLE write failed", true);
             return;
         }
     }
@@ -478,13 +502,14 @@ void Insta360BLE::updateRequests() {
         if (reached(now, pending_.deadline)) {
             const Reply expected = pending_.kind;
             pending_ = {};
-            requestFailed(expected, "Camera reply timeout");
+            requestFailed(expected, "Camera reply timeout", true);
         }
         return;
     }
 
     switch (syncStep_) {
         case 1:
+            if (!reached(now, syncNotBefore_)) return;
             ++syncStep_;
             getOptions(Reply::Modes, {40, 41});
             return;
@@ -741,6 +766,7 @@ void Insta360BLE::onReply(Reply reply, View body) {
                 }
                 saveCameraTarget();
                 link_ = CameraLink::Ready;
+                retry_.reset();
                 queryMode_ = mode_ == CameraMode::Unknown;
                 pollAt_ = now;
                 show("Connected");
@@ -853,7 +879,14 @@ void Insta360BLE::onReply(Reply reply, View body) {
     }
 }
 
-void Insta360BLE::requestFailed(Reply reply, const char* reason) {
+void Insta360BLE::requestFailed(Reply reply, const char* reason, bool transient) {
+    // On the first silent connection, avoid waiting through three timeouts.
+    // Later attempts can finish through Info even if Modes is unavailable.
+    if (transient && link_ == CameraLink::Syncing && hasSavedCamera() &&
+        (reply == Reply::Info || (reply == Reply::Modes && retry_.count() == 0))) {
+        retryConnection(reason);
+        return;
+    }
     switch (reply) {
         case Reply::Status:
             if (syncStep_ == 0 && work_ == CameraWork::None) captureState_ = -1;

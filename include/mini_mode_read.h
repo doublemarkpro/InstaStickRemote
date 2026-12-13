@@ -9,7 +9,7 @@ inline ucd2::Bytes request(uint32_t id) {
     // Mode, battery and active storage. Do not sum the other media (option 176).
     const uint8_t fields[] = {8, 40, 8, 41, 8, 11, 8, 20};
     const auto message = ucd2::makeMessage(8, id, {fields, sizeof(fields)});
-    auto frame = ucd2::makeHeader(1, message.size());
+    auto frame = ucd2::makeHeader(static_cast<uint8_t>(id), message.size());
     frame.insert(frame.end(), message.begin(), message.end());
     ucd2::appendChecksum(frame);
     return frame;

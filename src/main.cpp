@@ -176,9 +176,24 @@ void applyProfile() {
         return;
     }
     settings.end();
-    notice("Restarting...");
+    notice("Switching BLE");
     screen.draw(ui, camera, millis());
-    delay(300);
+    const bool fromMini = ui.profile == RemoteProfile::MiniHid;
+    const uint32_t started = millis();
+    if (fromMini) mini_hid::stop();
+    else camera.disconnect();
+    // Let the BLE host finish the disconnect without restarting advertising
+    // or reconnecting in the old profile. Keep a bound if the peer is gone.
+    bool released = false;
+    do {
+        delay(10);
+        released = fromMini ? mini_hid::released() : camera.released();
+        if (released && millis() - started >= 300) break;
+    } while (millis() - started < 2000);
+    Serial.printf("[STICK] %s -> %s release=%s elapsed=%lu ms\n",
+                  fromMini ? "Mini" : "UCD2", fromMini ? "UCD2" : "Mini",
+                  released ? "done" : "timeout", (unsigned long)(millis() - started));
+    delay(40);
     ESP.restart();
 }
 
@@ -609,7 +624,7 @@ void updatePower() {
     const bool busy = mini ? (ui.hid.waking || ui.hid.syncing || ui.miniRecording ||
                               ui.miniPoweringOff || ui.miniSwitching)
                            : (camera.capturing() || camera.work() != CameraWork::None ||
-                              followConnection || ui.countdown);
+                              followConnection || camera.reconnectPending() || camera.linkBusy() || ui.countdown);
     // Retain a Mini link even in Standby so a long press can still wake the camera.
     const bool allowPowerOff = mini ? !mini_hid::status().linked : camera.link() != CameraLink::Connecting;
     using display_power::Action;
@@ -640,7 +655,11 @@ void handleSerial(const char* command) {
                           hid.linked, hid.secure, hid.secure && ce80::ready() && !ce80::standby(),
                           hid.advertising, ce80::standby());
             ce80::print();
-        } else Serial.println("[STICK] profile=UCD2");
+        } else {
+            Serial.printf("[STICK] profile=UCD2 ready=%u busy=%u retry=%u pending=%u captureKnown=%u capturing=%u\n",
+                          camera.ready(), camera.linkBusy(), camera.retryCount(), camera.reconnectPending(),
+                          camera.captureKnown(), camera.capturing());
+        }
         printDisplay();
         return;
     }

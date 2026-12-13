@@ -6,6 +6,7 @@
 #include <freertos/queue.h>
 
 #include "camera_modes.h"
+#include "connection_retry.h"
 #include "ucd2.h"
 #include "ucd2_crypto.h"
 
@@ -43,6 +44,7 @@ public:
     void reconnect();
     void wakeCamera();
     void disconnect();
+    bool released() const;
     void forgetCamera();
     bool hasSavedCamera() const { return savedAddress_.length() > 0 || savedSuffix_.length() > 0; }
 
@@ -50,7 +52,8 @@ public:
     CameraWork work() const { return work_; }
     CameraMode mode() const { return mode_; }
     bool ready() const { return link_ == CameraLink::Ready; }
-    bool reconnectPending() const { return reconnectPending_; }
+    bool reconnectPending() const { return retry_.pending(); }
+    uint8_t retryCount() const { return retry_.count(); }
     bool scanningAfterWake() const { return link_ == CameraLink::Scanning && wakeRetryScan_; }
     bool linkBusy() const {
         return tryWake_ || scanningAfterWake() || link_ == CameraLink::Waking ||
@@ -119,6 +122,7 @@ private:
     void acceptConnection(const ConnectionResult& result);
     void startWakeBroadcast();
     void resetLink();
+    void retryConnection(const char* reason);
     void saveCameraTarget();
     void updateLink();
     void updateRequests();
@@ -126,7 +130,7 @@ private:
     void onMessage(const ucd2::Message& message, bool encrypted);
     void onReply(Reply reply, ucd2::View body);
     void onEvent(uint16_t code, ucd2::View body);
-    void requestFailed(Reply reply, const char* reason);
+    void requestFailed(Reply reply, const char* reason, bool transient = false);
 
     void request(Reply kind, uint16_t code, const ucd2::Bytes& body = {}, uint32_t timeout = 2500, bool encrypted = false);
     void getOptions(Reply kind, std::initializer_list<uint16_t> options, bool encrypted = false);
@@ -192,11 +196,12 @@ private:
     uint32_t workDeadline_ = 0;
     uint32_t pollAt_ = 0;
 
-    bool reconnectPending_ = false;
+    ConnectionRetry retry_;
     bool tryWake_ = false;
     bool wakeRetryScan_ = false;
     uint32_t linkDeadline_ = 0;
-    uint32_t nextScanAt_ = 0;
+    uint32_t syncNotBefore_ = 0;
+    bool afterWake_ = false;
     String savedAddress_;
     String savedSuffix_;
     String rejectedAddress_;

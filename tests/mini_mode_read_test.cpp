@@ -20,6 +20,12 @@ int main() {
     const uint8_t expected[] = {0x08, 0x28, 0x08, 0x29, 0x08, 0x0B, 0x08, 0x14};
     assert(request.id == 123 && request.code == 8 && request.body.size == sizeof(expected));
     assert(!std::memcmp(request.body.data, expected, sizeof(expected)));
+    const auto second = mini_mode::request(2);
+    rx.append(View(second));
+    assert(rx.next(packet) && packet[7] == 2);
+    assert(decodeMessage({packet.data() + packet[5], readLE32(packet.data() + 8)}, request));
+    assert(request.id == 2 && request.code == 8 && request.body.size == sizeof(expected));
+    assert(!std::memcmp(request.body.data, expected, sizeof(expected)));
     for (uint8_t i = 0; i < CameraModeCount; ++i) {
         const auto& spec = CameraModes[i];
         Bytes fields, body;
