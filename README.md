@@ -102,7 +102,7 @@ Stick 模拟 Mini Remote，由相机主动连入。拍摄操作走 `CE80` 私有
 
 - **Settings → Screen** 控制亮屏时间。短按 A 循环切换，立即保存。Mini HID 和 UCD2 共用亮屏、亮度与颜色设置。
 - **Settings → Bright** 用 A 在 `Low`、`Med`、`High`、`Max`、`Min` 间循环。`Min` 是最暗档，亮度会随重启保留。
-- **Settings → Color** 位于 **Bright** 和 **BLE Mode** 之间。所选颜色用于主界面图标、菜单图标和扫描／唤醒动画。短按 B 选择 RGB 通道，短按 A 微调，长按 A 快速跳档。选 **Reset** 后按 A 恢复默认蓝色。顶部色块实时预览并显示色号，长按 B 保存并返回。若出现 `Color save failed`，可再次长按 B 重试。
+- **Settings → Color** 位于 **Bright** 和 **BLE Mode** 之间。所选颜色用于主界面图标、菜单图标和加载动画。短按 B 选择 RGB 通道，短按 A 微调，长按 A 快速跳档。选 **Reset** 后按 A 恢复默认蓝色。顶部色块实时预览并显示色号，长按 B 保存并返回。若出现 `Color save failed`，可再次长按 B 重试。
 
 | Screen 选项 | 待机行为 |
 | --- | --- |
@@ -114,15 +114,15 @@ Stick 模拟 Mini Remote，由相机主动连入。拍摄操作走 `CE80` 私有
 
 ## 运行界面
 
-这些 **135×240** 画面由 `RemoteUI` 绘图代码渲染。相机连接、电量、存储和计时使用测试值。下方设置截图为旧版，新版首项为 Screen。扫描和 ORBIT 唤醒时，亮线沿图标外侧的圆角矩形边框循环。
+这些 **135×240** 画面由 `RemoteUI` 绘图代码渲染。相机连接、电量、存储和计时使用测试值。Mini HID 和 UCD2 共用圆角矩形加载动画。连接、同步或切换模式时，亮线沿图标边框移动，拍摄就绪后停止。
 
 | 主菜单 | Settings | 自定义颜色 |
 | --- | --- | --- |
 | ![主菜单](docs/screens/main-menu.png) | ![设置菜单](docs/screens/ble-profile-menu.png) | ![颜色编辑器](docs/screens/accent-color.png) |
 
-| 选择 Mini HID | Mini HID 广播中 | 旧版 HID 亮屏页 |
-| --- | --- | --- |
-| ![BLE 模式选择](docs/screens/ble-profiles.png) | ![Mini HID 正在广播](docs/screens/mini-advertising.png) | ![Mini HID 已具备亮屏测试条件](docs/screens/mini-subscribed.png) |
+| 选择 Mini HID | Mini HID 广播中 | 切换拍摄模式 | 拍照就绪 |
+| --- | --- | --- | --- |
+| ![BLE 模式选择](docs/screens/ble-profiles.png) | ![Mini HID 正在广播](docs/screens/mini-advertising.png) | ![Mini HID 切换模式时的加载动画](docs/screens/mini-switching.gif) | ![Mini HID 拍照就绪](docs/screens/mini-subscribed.png) |
 
 | 拍摄待机 | 录像计时 | 保存确认 | ORBIT 唤醒 | 扫描相机 |
 | --- | --- | --- | --- | --- |

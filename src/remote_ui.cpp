@@ -53,14 +53,10 @@ enum Icon : uint8_t {
 static_assert(sizeof(SmallIcons) / sizeof(*SmallIcons) == IconCount &&
               sizeof(LargeIcons) / sizeof(*LargeIcons) == IconCount, "Keep the atlas in Icon order");
 
-constexpr int RingRadius = 42;
-constexpr int RingInnerRadius = 39;
 constexpr int IconTileSize = LargeIconSize + 12;
 constexpr int IconTileRadius = 8;
-constexpr int RingBackingRadius = RingInnerRadius - 2;
-// Blitting writes the whole square. Its corners must fit inside the round backing.
-static_assert(2 * RingBackingRadius * RingBackingRadius >= LargeIconSize * LargeIconSize,
-              "The spinner must clear the icon bitmap");
+constexpr int IconTileLeft = Center - IconTileSize / 2;
+constexpr int IconTileTop = MainIconY - IconTileSize / 2;
 
 uint16_t tintPixel(uint16_t color, uint16_t background, int level) {
     const auto mix = [=](int shift, int mask) {
@@ -121,13 +117,12 @@ void drawIconOutline(M5Canvas& canvas, uint32_t elapsed, uint16_t color) {
     constexpr uint32_t PeriodMs = 1600;
     constexpr int Segments = 12;
     constexpr float Step = 2.0f;
-    constexpr int Left = Center - IconTileSize / 2;
-    constexpr int Top = MainIconY - IconTileSize / 2;
     const float start = (elapsed % PeriodMs) * (4 * OutlineSide / PeriodMs);
     auto previous = iconOutlinePoint(start);
     for (int i = 1; i <= Segments; ++i) {
         const auto next = iconOutlinePoint(start + i * Step);
-        canvas.drawWideLine(Left + previous.x, Top + previous.y, Left + next.x, Top + next.y, 1.25f, color);
+        canvas.drawWideLine(IconTileLeft + previous.x, IconTileTop + previous.y,
+                            IconTileLeft + next.x, IconTileTop + next.y, 1.25f, color);
         previous = next;
     }
 }
@@ -148,6 +143,10 @@ uint16_t batteryColor(int level) {
 
 bool recentSave(const Insta360BLE& camera, uint32_t now) {
     return camera.lastSave().media != CameraMedia::None && now - camera.lastSave().at < SaveMs;
+}
+
+bool linkLoading(const Insta360BLE& camera) {
+    return camera.reconnectPending() || (camera.link() != CameraLink::Offline && !camera.ready());
 }
 
 bool hasActiveNotice(const RemoteUIState& state, uint32_t now) {
@@ -348,25 +347,16 @@ void RemoteUI::homePanel(const char* label, uint16_t color) {
     text(label, PanelX + 19, MainY + 12, color, 1, false, PanelWidth - 24);
 }
 
-void RemoteUI::activityCard(const char* label, const char* title, uint8_t icon, uint16_t statusColor, bool spinning) {
+void RemoteUI::activityCard(const char* label, const char* title, uint8_t icon, uint16_t statusColor, bool loading) {
     homePanel(label, statusColor);
-    uint16_t iconBackground = accentIconBackground_;
-    const bool needsLightBacking = iconBackground != Surface;
-    if (spinning) {
-        if (needsLightBacking) canvas_.fillCircle(Center, MainIconY, RingBackingRadius, iconBackground);
-        const int angle = (now_ / 12) % 360;
-        canvas_.fillArc(Center, MainIconY, RingRadius, RingRadius - 2, 0, 360,
-                        needsLightBacking ? iconBackground : Border);
-        canvas_.fillArc(Center, MainIconY, RingRadius, RingInnerRadius, angle, angle + 100, accentColor_);
-    } else {
-        if (!needsLightBacking) iconBackground = tintPixel(accentColor_, Surface, 2);
-        canvas_.fillSmoothRoundRect(Center - IconTileSize / 2, MainIconY - IconTileSize / 2,
-                                    IconTileSize, IconTileSize, IconTileRadius, iconBackground);
-        canvas_.drawRoundRect(Center - IconTileSize / 2, MainIconY - IconTileSize / 2,
-                              IconTileSize, IconTileSize, IconTileRadius,
-                              tintPixel(accentColor_, iconBackground, 5));
-    }
+    const uint16_t iconBackground = accentIconBackground_ == Surface
+        ? tintPixel(accentColor_, Surface, 2) : accentIconBackground_;
+    canvas_.fillSmoothRoundRect(IconTileLeft, IconTileTop, IconTileSize, IconTileSize, IconTileRadius, iconBackground);
+    canvas_.drawRoundRect(IconTileLeft, IconTileTop, IconTileSize, IconTileSize, IconTileRadius,
+                          tintPixel(accentColor_, iconBackground, 5));
     blitIcon(canvas_, icon, Center, MainIconY, LargeIconSize, accentColor_, iconBackground);
+    // Keep the sweep continuous as scanning, connecting and syncing replace one another.
+    if (loading) drawIconOutline(canvas_, now_, accentColor_);
     heading(title, MainTitleY, White);
 }
 
@@ -374,9 +364,9 @@ bool RemoteUI::animated(const RemoteUIState& state, const Insta360BLE& camera, u
     if (state.page != RemotePage::Home) return false;
     if (state.profile == RemoteProfile::MiniHid) {
         return state.hid.advertising || state.hid.waking || state.hid.syncing || state.miniPoweringOff || state.miniSwitching ||
-               (state.hid.linked && !state.miniReady && !state.miniWaiting);
+               (state.hid.linked && !state.miniReady && !state.miniWaiting && !state.miniStandby);
     }
-    return (camera.link() != CameraLink::Offline && !camera.ready()) ||
+    return linkLoading(camera) || (camera.ready() && !camera.captureKnown() && cameraModeSpec(camera.mode())) ||
            camera.work() != CameraWork::None || camera.capturing() || recentSave(camera, now) ||
            (shownLink_ == CameraLink::Ready && now - linkAt_ < LinkedMs);
 }
@@ -440,10 +430,7 @@ void RemoteUI::drawLink(const RemoteUIState& state, const Insta360BLE& camera) {
     }
 
     const uint16_t statusColor = link == CameraLink::Offline && !retrying ? Amber : accentInk_;
-    const bool tracing = link == CameraLink::Scanning || link == CameraLink::Waking;
-    const bool spinning = link == CameraLink::Connecting || link == CameraLink::Syncing;
-    activityCard("CAMERA LINK", title, icon, statusColor, spinning);
-    if (tracing) drawIconOutline(canvas_, now_ - linkAt_, accentColor_);
+    activityCard("CAMERA LINK", title, icon, statusColor, linkLoading(camera));
     const bool showNotice = hasActiveNotice(state, now_);
     homeDetail(showNotice ? "STATUS" : detailLabel, showNotice ? state.notice : detail,
                showNotice ? Amber : statusColor);
@@ -515,7 +502,7 @@ void RemoteUI::drawHome(const RemoteUIState& state, const Insta360BLE& camera) {
     } else if (now_ - linkAt_ < LinkedMs) {
         drawLink(state, camera);
     } else if (!mode || !camera.captureKnown()) {
-        activityCard("CAMERA STATUS", !mode ? "Unknown mode" : "Syncing", Info, accentInk_);
+        activityCard("CAMERA STATUS", !mode ? "Unknown mode" : "Syncing", Info, accentInk_, mode != nullptr);
         if (*feedback) homeDetail("STATUS", feedback, Amber);
         else homeDetail("CAMERA", camera.deviceLabel(), accentInk_);
     } else {
@@ -599,8 +586,7 @@ void RemoteUI::drawMiniHid(const RemoteUIState& state) {
     const char* detailLabel = "LINK STATUS";
     const char* detail = "";
     if (state.miniPoweringOff) {
-        activityCard("MINI HID", "Powering off", Power, Amber);
-        drawIconOutline(canvas_, now_, accentColor_);
+        activityCard("MINI HID", "Powering off", Power, Amber, true);
         detailLabel = "CAMERA POWER";
         detail = "Sending request";
     } else if (hid.syncing) {
@@ -608,8 +594,7 @@ void RemoteUI::drawMiniHid(const RemoteUIState& state) {
         detailLabel = "CAMERA";
         detail = "Reading status";
     } else if (hid.waking) {
-        activityCard("MINI HID", "Waking", Wake, accentInk_);
-        drawIconOutline(canvas_, now_, accentColor_);
+        activityCard("MINI HID", "Waking", Wake, accentInk_, true);
         detailLabel = "ORBIT WAKE";
         detail = "Sending signal";
     } else if (state.miniStandby) {

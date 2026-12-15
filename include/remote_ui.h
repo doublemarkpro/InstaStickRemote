@@ -103,7 +103,7 @@ private:
     void homeDetail(const char* label, const String& value, uint16_t color);
     void homeCameraDetail(const Insta360BLE& camera);
     void homePanel(const char* label, uint16_t color);
-    void activityCard(const char* label, const char* title, uint8_t icon, uint16_t statusColor, bool spinning = false);
+    void activityCard(const char* label, const char* title, uint8_t icon, uint16_t statusColor, bool loading = false);
     void drawThemedMenuIcon(uint8_t icon, int x, int y);
     void row(int y, const char* label, const String& value, bool selected, uint8_t icon, bool disabled = false);
 
